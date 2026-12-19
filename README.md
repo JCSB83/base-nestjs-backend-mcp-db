@@ -1,188 +1,343 @@
-﻿# Base NestJS Backend
+﻿# Servidor MCP para PostgreSQL y Oracle
 
-Base para desarrollar APIs HTTP con **NestJS y TypeScript**. Incluye configuración validada, logs mediante Log4js o Loki, monitoreo de salud, métricas Prometheus, Swagger y pruebas unitarias.
+Servidor desarrollado con **NestJS y TypeScript** que expone herramientas MCP para consultar múltiples bases de datos PostgreSQL y Oracle. Permite descubrir conexiones, explorar esquemas y tablas, describir columnas y ejecutar consultas parametrizadas orientadas a lectura.
 
-El módulo raíz carga `AppConfigModule`, `HealthModule`, `MetricsModule` y `SharedModule`. La implementación actual no contiene endpoints de autenticación ni conexiones a bases de datos, aunque el manifiesto conserva dependencias relacionadas con JWT y TypeORM.
+Incluye configuración de entorno con Joi, argumentos de herramientas con Zod, pools por conexión, salud HTTP, métricas compatibles con Prometheus, implementaciones de logging Log4js/Loki, Swagger y pruebas unitarias con Jest.
 
-## Funciones principales
+**Estado actual:** existen defectos funcionales y controles pendientes documentados. Las pruebas incluyen regresiones de fallos conocidos; su resultado verde no significa que esos defectos estén corregidos. Consulta [Estado y limitaciones](#estado-y-limitaciones) antes de exponer el servicio.
 
-- **Configuración centralizada:** variables de entorno validadas con Joi y disponibles mediante `AppConfig`.
-- **Validación HTTP:** `ValidationPipe` global con transformación, lista de propiedades permitidas y rechazo de propiedades adicionales en DTO validados.
-- **Logs configurables:** consola y archivos rotativos con Log4js, o envío HTTP a Loki mediante el provider `LOGGER_SERVICE`.
-- **Seguimiento HTTP:** `LogRequestInterceptor` registra identificador, ruta, estado, duración y cuerpo de respuesta; los controladores pueden omitir el cuerpo mediante `req.logData=false`.
-- **Salud:** endpoints de vida y disponibilidad; en modo Loki, readiness verifica el servicio remoto.
-- **Métricas:** métricas predeterminadas de `prom-client`, contador de solicitudes e histograma de duración.
-- **Swagger:** documentación de los controladores de salud y métricas en `/swagger`.
-- **Ciclo de vida:** manejo de errores de arranque y cierre por señales `SIGINT` y `SIGTERM`.
+## Documentación
+
+| Documento                                              | Contenido                                                                                    |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| [Módulo MCP](docs/mcp.md)                              | Descubrimiento, transporte HTTP, registro de herramientas, errores y extensión del servidor. |
+| [Módulo PostgreSQL](docs/postgresql.md)                | Conexiones, configuración efectiva, transacciones, política SQL, metadatos y ejemplos.       |
+| [Módulo Oracle](docs/oracle.md)                        | Conexiones, modos del driver, pools, herramientas, límites y ejemplos.                       |
+| [Informe de pruebas MCP](docs/mcp-unit-test-report.md) | Archivos, cobertura por módulo, verificaciones, defectos conocidos y pendientes.             |
+
+Los documentos `docs/base.md`, `docs/unit-test-results.md` y `docs/unit-test-audit.md` contienen información de revisiones anteriores. Para el funcionamiento actual de MCP y bases de datos, utiliza los documentos de la tabla.
+
+## Capacidades
+
+- **Diez herramientas MCP:** cinco por motor, accesibles mediante `POST /mcp`.
+- **Múltiples conexiones:** un pool por `connectionId`, con registros independientes para PostgreSQL y Oracle.
+- **Consultas parametrizadas:** valores separados del SQL mediante `$1`, `$2`, etc. en PostgreSQL y `:1`, `:2`, etc. en Oracle.
+- **Exploración de metadatos:** conexiones, esquemas, tablas y columnas accesibles al usuario de cada base.
+- **Validación SQL:** inspección del AST PostgreSQL y política de tokens Oracle, con restricciones y limitaciones distintas.
+- **Composición modular:** dominio, puertos y casos de uso, adaptadores e interfaces MCP por motor.
+- **Observabilidad:** liveness/readiness, métricas HTTP y registro de solicitudes.
+- **Verificación local:** Jest, TypeScript, ESLint y compilación NestJS; drivers simulados en pruebas unitarias.
+
+El proyecto utiliza directamente los drivers `pg` y `oracledb` para las consultas de estos módulos. No implementa un servicio de autenticación ni una API REST de consultas por motor: las operaciones de base de datos son herramientas MCP.
+
+## Arquitectura
+
+```mermaid
+flowchart LR
+    Client[Cliente MCP] --> HTTP[POST /mcp]
+    HTTP --> MCP[Módulo MCP / SDK]
+    MCP --> Tools[Herramientas con esquemas Zod]
+    Tools --> Cases[Casos de uso y puertos]
+    Cases --> PG[Adaptadores PostgreSQL]
+    Cases --> Oracle[Adaptadores Oracle]
+    PG --> PGPool[Pools pg por connectionId]
+    Oracle --> OraclePool[Pools oracledb por connectionId]
+    PGPool --> PGDB[(PostgreSQL)]
+    OraclePool --> OracleDB[(Oracle)]
+```
+
+[`AppModule`](src/app.module.ts) carga `AppConfigModule`, `SharedModule`, `HealthModule`, `MetricsModule`, `McpModule`, `PostgreSQLModule` y `OracleModule`.
+
+MCP descubre providers marcados con `@McpTool()` durante el bootstrap. Por cada solicitud HTTP crea un servidor y registra las herramientas descubiertas. Los pools de bases de datos pertenecen al ciclo de vida de la aplicación, no a cada solicitud MCP.
+
+```text
+config/
+└── connections.example.json
+src/
+├── @types/express/
+├── modules/
+│   ├── health/                 # Liveness y readiness
+│   ├── metrics/                # Métricas y middleware HTTP
+│   ├── mcp/                    # Descubrimiento, servidor y transporte
+│   ├── postgresql/
+│   │   ├── domain/models/
+│   │   ├── application/ports/
+│   │   ├── application/use-cases/
+│   │   ├── infrastructure/adapters/
+│   │   ├── infrastructure/database/
+│   │   └── presentation/mcp/tools/
+│   ├── oracle/                 # Misma separación por capas
+│   └── shared/                 # Loggers, interceptor, DTO, errores y utilidades
+├── app.config.ts
+├── app.config.module.ts
+├── app.module.ts
+└── main.ts
+docs/
+```
+
+Las pruebas `*.spec.ts` se mantienen junto al código. Los alias `@/*` apuntan a `src/*`.
 
 ## Inicio rápido
 
-Necesitas Node.js y pnpm. Para ejecutar localmente con Log4js no necesitas servicios externos.
+### 1. Preparar dependencias
+
+Necesitas Node.js y pnpm. El [Dockerfile](Dockerfile) del proyecto utiliza Node.js 26 y pnpm 12.15.0 como referencia de entorno. Utiliza el lockfile del repositorio:
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 ```
 
-Copia [`.env.example`](.env.example) como `.env` y configura los valores del entorno. Para usar logs locales:
+En PowerShell, usa `pnpm.cmd` si la política de ejecución bloquea `pnpm.ps1`.
+
+### 2. Configurar el entorno
+
+Crea un archivo `.env` en la raíz. Configuración mínima con Log4js:
 
 ```dotenv
 PORT=3210
 ENVIRONMENT=LOCAL
-APP_NAME=base-nestjs-backend
-APP_DESCRIPTION=API base con NestJS
+APP_NAME=base-nestjs-backend-mcp-db
+APP_DESCRIPTION=Servidor MCP para PostgreSQL y Oracle
 APP_VERSION=1.0.0
 LOG_MODE=log4js
 LOG_LEVEL=INFO
 LOG_DIR=./logs
-LOG_NAME=base-nestjs-backend
+LOG_NAME=base-nestjs-backend-mcp-db
+
+CONNECTIONS_FILE=config/connections.json
+POSTGRES_MAX_ROWS=100
+POSTGRES_QUERY_TIMEOUT=30000
+ORACLE_MODE=thin
+ORACLE_CLIENT_LIB_DIR=
+ORACLE_MAX_ROWS=100
 ```
 
-El archivo de ejemplo selecciona `LOG_MODE=loki`. Si mantienes ese modo, configura `LOKI_URL` con la URL absoluta HTTP(S) de tu instancia de Loki, por ejemplo `http://127.0.0.1:3100`. Para cambiar a logs locales, reemplaza la asignación existente de `LOG_MODE`.
+[`.env.example`](.env.example) sirve como referencia, pero selecciona Loki y conserva variables PostgreSQL antiguas que ya no se usan para crear las conexiones. Si lo copias, ajusta `LOG_MODE` y el resto de valores para tu entorno.
+
+Para Loki, establece `LOG_MODE=loki` y una `LOKI_URL` HTTP(S) accesible. El estado de integración del logger global se describe en [Logging](#logging).
+
+### 3. Crear el archivo de conexiones
+
+El archivo JSON es necesario incluso si no vas a conectar bases de datos. Para iniciar la aplicación sin conexiones externas, crea `config/connections.json` con:
+
+```json
+{
+  "postgresql": [],
+  "oracle": []
+}
+```
+
+Con estas listas vacías, los catálogos de conexiones no tendrán entradas. Para habilitar consultas reales, añade conexiones siguiendo los ejemplos completos de [PostgreSQL](docs/postgresql.md#archivo-de-conexiones) y [Oracle](docs/oracle.md#archivo-de-conexiones).
+
+**Importante:** `config/connections.example.json` contiene campos PostgreSQL que no coinciden con el servicio actual: utiliza `min`, `max`, `idleTimeoutMillis`, `connectionTimeoutMillis`, `statement_timeout` y `application_name`, tal como indica la documentación del módulo. No basta con copiar sin revisar ese ejemplo.
+
+`CONNECTIONS_FILE` se resuelve respecto del directorio de trabajo. El JSON no expande variables `${...}` ni se recarga automáticamente. La ruta predeterminada está ignorada por Git; mantén las credenciales fuera del control de versiones también si eliges otra ruta.
+
+Al configurar conexiones reales, la aplicación crea y verifica sus pools durante el arranque. Los servicios de base de datos deben estar disponibles. Oracle usa modo `thin` por defecto; el modo `thick` requiere preparar las bibliotecas cliente, que no se instalan en el Dockerfile actual.
+
+### 4. Ejecutar
 
 ```bash
 pnpm start:dev
 ```
 
-Con `PORT=3210`, abre [Swagger](http://localhost:3210/swagger) o consulta [la comprobación de vida](http://localhost:3210/health/live).
+Con `PORT=3210`:
 
-En PowerShell, utiliza `pnpm.cmd` si la política de ejecución bloquea `pnpm.ps1`.
+- Cliente MCP: `http://localhost:3210/mcp`, transporte Streamable HTTP.
+- Liveness: `http://localhost:3210/health/live`.
+- Readiness: `http://localhost:3210/health/ready`.
+- Métricas: `http://localhost:3210/metrics`.
+- Swagger: `http://localhost:3210/swagger`.
 
-## Variables de entorno
+Swagger describe los endpoints HTTP; los contratos de herramientas MCP se descubren mediante `tools/list`.
 
-El esquema está definido en [`src/app.config.ts`](src/app.config.ts). La validación convierte valores del entorno, conserva variables ajenas al esquema e informa conjuntamente los errores encontrados.
+## Configuración de entorno
 
-| Variable          | Valor o requisito                                                                                            |
-| ----------------- | ------------------------------------------------------------------------------------------------------------ |
-| `PORT`            | Obligatoria; puerto entre 0 y 65535. Usa un puerto fijo para acceder mediante las URLs del ejemplo.          |
-| `ENVIRONMENT`     | Obligatoria: `LOCAL`, `DEV`, `QA` o `PROD`.                                                                  |
-| `APP_NAME`        | Por defecto: `base-nestjs-backend`.                                                                          |
-| `APP_DESCRIPTION` | Opcional; por defecto una cadena vacía.                                                                      |
-| `APP_VERSION`     | Por defecto: `1.0.0`.                                                                                        |
-| `LOG_MODE`        | Obligatoria: `log4js` o `loki`.                                                                              |
-| `LOG_LEVEL`       | Obligatoria: `ALL`, `TRACE`, `DEBUG`, `INFO`, `MARK`, `WARN`, `ERROR`, `FATAL` u `OFF`.                      |
-| `LOG_DIR`         | En Log4js, por defecto `./logs`; opcional en Loki.                                                           |
-| `LOG_NAME`        | En Log4js, por defecto `base-nestjs-backend`; el logger actual utiliza `APP_NAME` para el nombre de archivo. |
-| `LOKI_URL`        | Obligatoria en modo Loki; URL absoluta HTTP(S). Opcional en Log4js.                                          |
+[`AppConfigModule`](src/app.config.module.ts) combina los esquemas de aplicación, PostgreSQL y Oracle. Joi convierte valores, conserva claves ajenas a los esquemas e informa varios errores de validación en una misma ejecución. La validación del entorno no valida la estructura interna del JSON de conexiones.
 
-## Endpoints
+| Variable                 | Requisito o valor predeterminado                                                         |
+| ------------------------ | ---------------------------------------------------------------------------------------- |
+| `PORT`                   | Obligatoria; puerto entre 0 y 65535. Utiliza uno fijo para conectarte con un cliente.    |
+| `ENVIRONMENT`            | Obligatoria: `LOCAL`, `DEV`, `QA` o `PROD`.                                              |
+| `APP_NAME`               | `base-nestjs-backend-mcp-db`.                                                            |
+| `APP_DESCRIPTION`        | Cadena vacía.                                                                            |
+| `APP_VERSION`            | `1.0.0`.                                                                                 |
+| `LOG_MODE`               | Obligatoria: `log4js` o `loki`.                                                          |
+| `LOG_LEVEL`              | Obligatoria: `ALL`, `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`, `MARK` u `OFF`.  |
+| `LOG_DIR`                | `./logs` en modo Log4js; opcional en Loki.                                               |
+| `LOG_NAME`               | `base-nestjs-backend-mcp-db` en Log4js; el logger actual usa `APP_NAME` para el archivo. |
+| `LOKI_URL`               | URL HTTP(S) obligatoria en modo Loki.                                                    |
+| `CONNECTIONS_FILE`       | `config/connections.json`, compartido por ambos motores.                                 |
+| `POSTGRES_MAX_ROWS`      | `100`; entero positivo.                                                                  |
+| `POSTGRES_QUERY_TIMEOUT` | `30000` ms; entero positivo.                                                             |
+| `ORACLE_MODE`            | `thin`; admite `thin` o `thick`.                                                         |
+| `ORACLE_CLIENT_LIB_DIR`  | Opcional; directorio utilizado al inicializar el modo thick.                             |
+| `ORACLE_MAX_ROWS`        | `100`; entero positivo.                                                                  |
 
-| Método | Ruta            | Comportamiento                                                                                                                 |
-| ------ | --------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| GET    | `/health/live`  | Comprueba que la aplicación responde, sin consultar dependencias externas.                                                     |
-| GET    | `/health/ready` | En Log4js no consulta servicios externos. En Loki comprueba `${LOKI_URL}/ready` con timeout de 3000 ms; devuelve 503 si falla. |
-| GET    | `/metrics`      | Devuelve métricas en texto compatible con Prometheus; responde 500 si falla su obtención.                                      |
-| GET    | `/swagger`      | Interfaz de documentación de la API.                                                                                           |
+Los límites efectivos difieren entre consultas públicas y metadatos. En particular, el adaptador de consultas Oracle fija actualmente 1000 filas y 30000 ms, mientras que el servicio de metadatos utiliza los valores configurados. Consulta las tablas de límites de cada motor.
 
-Los controladores actuales no aplican guards de autenticación. Swagger declara un esquema Bearer mediante `addBearerAuth()`; esa declaración documenta el esquema y no protege los endpoints.
+## Herramientas MCP
 
-Los endpoints de salud omiten el cuerpo de respuesta en los logs, conservando ruta, estado y duración.
+| Operación         | PostgreSQL                    | Oracle                    | Argumentos                           |
+| ----------------- | ----------------------------- | ------------------------- | ------------------------------------ |
+| Listar conexiones | `postgresql_list_connections` | `oracle_list_connections` | Ninguno                              |
+| Listar esquemas   | `postgresql_list_schemas`     | `oracle_list_schemas`     | `connectionId`                       |
+| Listar tablas     | `postgresql_list_tables`      | `oracle_list_tables`      | `connectionId`, `schema`             |
+| Describir tabla   | `postgresql_describe_table`   | `oracle_describe_table`   | `connectionId`, `schema`, `table`    |
+| Ejecutar consulta | `postgresql_execute_query`    | `oracle_execute_query`    | `connectionId`, `sql`, `parameters?` |
 
-## Métricas Prometheus
+Los parámetros públicos aceptan cadenas, números, booleanos y `null`. Las respuestas serializan JSON dentro de `content` de tipo `text`. Las consultas devuelven `{ rowCount, rows }`; `rowCount` representa las filas devueltas, no el total disponible en la base.
 
-[`MetricsService`](src/metrics/metrics.service.ts) utiliza un registro propio de `prom-client` y recolecta las métricas predeterminadas del proceso. El middleware añade:
+Ejemplo de mensaje JSON-RPC enviado por un cliente MCP después de completar su inicialización:
 
-| Métrica                               | Tipo       | Contenido                                |
-| ------------------------------------- | ---------- | ---------------------------------------- |
-| `<app>_http_requests_total`           | Contador   | Total de solicitudes registradas.        |
-| `<app>_http_request_duration_seconds` | Histograma | Duración de las solicitudes en segundos. |
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "postgresql_execute_query",
+    "arguments": {
+      "connectionId": "pg-reporting",
+      "sql": "SELECT customer_id, name FROM public.customers WHERE customer_id = $1",
+      "parameters": [42]
+    }
+  }
+}
+```
 
-El prefijo `<app>` corresponde a `APP_NAME` adaptado a un nombre de métrica válido. Las etiquetas son `environment`, `method`, `route` y `status_code`.
+La conexión y la tabla deben existir en el entorno configurado. Para Oracle, usa `oracle_execute_query` y binds `:1`, `:2`, etc. Los ejemplos completos y el procedimiento para añadir herramientas están en [docs/mcp.md](docs/mcp.md).
 
-- La ruta utiliza el patrón del router, por ejemplo `/users/:id`; si no está disponible, registra `unmatched`.
-- Las solicitudes abortadas se registran con `status_code="aborted"`.
-- Cada solicitud se registra una sola vez, aunque se reciban eventos de finalización y cierre.
-- `GET /metrics` está excluido del middleware para que las consultas de Prometheus no incrementen sus propias métricas HTTP.
+El transporte no mantiene sesiones persistentes de cliente. La identidad del servidor está fijada en el código a `mcp-postgresql`, versión `1.0.0`, aunque registre ambos motores.
 
-Configura tu instancia de Prometheus para consultar `/metrics` en el host y puerto de la aplicación. El repositorio no incluye un despliegue de Prometheus.
+## Endpoints y observabilidad
 
-## Logging
+| Método          | Ruta            | Comportamiento                                                                                            |
+| --------------- | --------------- | --------------------------------------------------------------------------------------------------------- |
+| `POST`          | `/mcp`          | Transporte compartido de herramientas MCP.                                                                |
+| `GET`, `DELETE` | `/mcp`          | HTTP 405, con `Allow: POST`.                                                                              |
+| `GET`           | `/health/live`  | Comprueba que la aplicación responde sin consultar servicios externos.                                    |
+| `GET`           | `/health/ready` | En Loki consulta `${LOKI_URL}/ready` con timeout de 3000 ms; en Log4js no consulta dependencias externas. |
+| `GET`           | `/metrics`      | Métricas compatibles con Prometheus.                                                                      |
+| `GET`           | `/swagger`      | Interfaz de documentación HTTP.                                                                           |
 
-**Log4js:** escribe en consola y en archivos con base `${LOG_DIR}/${APP_NAME}`, rotación por fecha, tamaño máximo configurado de 2 MiB y 30 respaldos.
+**Readiness no verifica PostgreSQL ni Oracle.** Las verificaciones de conexión se realizan durante el arranque de los servicios y no representan una supervisión continua de disponibilidad.
 
-**Loki:** filtra por `LOG_LEVEL` y envía cada mensaje a `/loki/api/v1/push`, con etiquetas `app`, `environment` y `level`, y timeout de 5000 ms. Al terminar cada envío escribe en consola `[loki ON]` o `[loki OFF]`. No implementa cola, agrupación ni reintentos; el cierre de la aplicación no espera explícitamente estos envíos.
+### Métricas
 
-El interceptor serializa el cuerpo de respuesta cuando `req.logData` está activo. Los identificadores generados tienen ocho dígitos y sirven para correlacionar logs, sin garantía de unicidad.
+[`MetricsService`](src/modules/metrics/metrics.service.ts) utiliza `@prometheus-io/client` y un registro propio. Recoge métricas predeterminadas del proceso y el middleware añade:
 
-## Comandos
+| Métrica                               | Tipo                        |
+| ------------------------------------- | --------------------------- |
+| `<app>_http_requests_total`           | Contador de solicitudes     |
+| `<app>_http_request_duration_seconds` | Histograma de duración HTTP |
 
-| Comando                                                                   | Función                                                       |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `pnpm start:dev`                                                          | Iniciar en desarrollo con recompilación automática.           |
-| `pnpm start:debug`                                                        | Iniciar con depurador y recompilación automática.             |
-| `pnpm build`                                                              | Compilar el código a `dist`.                                  |
-| `pnpm start:prod`                                                         | Ejecutar la compilación existente.                            |
-| `pnpm test`                                                               | Ejecutar las pruebas unitarias.                               |
-| `pnpm test:watch`                                                         | Ejecutar pruebas en modo observación.                         |
-| `pnpm test:cov`                                                           | Ejecutar pruebas y generar cobertura.                         |
-| `pnpm exec tsc --project tsconfig.spec.json --noEmit --incremental false` | Verificar tipos, incluidas las pruebas, sin generar archivos. |
-| `pnpm lint`                                                               | Ejecutar ESLint con correcciones automáticas.                 |
-| `pnpm format`                                                             | Aplicar Prettier al código y las pruebas.                     |
+El prefijo se deriva de `APP_NAME`. Las etiquetas son `environment`, `method`, `route` y `status_code`. Se utiliza el patrón de ruta o `unmatched`; las solicitudes abortadas se etiquetan con `aborted`. Cada solicitud se registra una sola vez y `GET /metrics` está excluido del middleware.
 
-Puedes agregar `--runInBand` a los comandos de Jest para ejecutar las suites en un único proceso.
+No hay métricas propias por herramienta MCP, consulta SQL o pool. El repositorio no incluye un despliegue de Prometheus.
 
-El script `test:e2e` apunta a `test/jest-e2e.json`, que no existe actualmente. El manifiesto incluye `prepare: husky`, pero no hay hooks de proyecto en `.husky` en el árbol actual.
+### Logging
 
-## Ejecución en producción
+`SharedModule` selecciona un provider `LOGGER_SERVICE` según `LOG_MODE`:
 
-Configura las variables del entorno de destino, incluido `ENVIRONMENT=PROD`, y ejecuta:
+- **Log4js:** consola y archivos basados en `${LOG_DIR}/${APP_NAME}`, rotación por fecha, tamaño configurado de 2 MiB y 30 respaldos.
+- **Loki:** envío a `/loki/api/v1/push`, etiquetas de aplicación, entorno y nivel, y timeout de 5000 ms. No implementa cola, agrupación ni reintentos.
+
+**La conexión del provider al logger global de NestJS está comentada en `configureLogger()` de `main.ts`.** La existencia del provider no implica que todos los mensajes de `Logger` se envíen al destino configurado.
+
+`LogRequestInterceptor` registra identificador, ruta, estado y duración. Puede serializar respuestas devueltas por controladores cuando `req.logData` está activo; salud desactiva ese contenido. En MCP el SDK escribe directamente en `Response`, por lo que esto no constituye una auditoría de los resultados de cada herramienta.
+
+## Desarrollo y comandos
+
+| Comando                                                             | Uso                                        |
+| ------------------------------------------------------------------- | ------------------------------------------ |
+| `pnpm start:dev`                                                    | Desarrollo con recompilación automática    |
+| `pnpm start:debug`                                                  | Desarrollo con depurador                   |
+| `pnpm build`                                                        | Compilar a `dist`                          |
+| `pnpm start:prod`                                                   | Ejecutar la compilación existente          |
+| `pnpm test --runInBand`                                             | Ejecutar todas las pruebas unitarias       |
+| `pnpm test:watch`                                                   | Ejecutar pruebas en modo observación       |
+| `pnpm test:cov --runInBand`                                         | Suite completa y cobertura                 |
+| `pnpm test --runInBand src/modules/mcp`                             | Solo el módulo MCP                         |
+| `pnpm test --runInBand src/modules/postgresql src/modules/oracle`   | Módulos de bases de datos                  |
+| `pnpm exec tsc --noEmit --incremental false -p tsconfig.spec.json`  | Verificar tipos de código y pruebas        |
+| `pnpm exec tsc --noEmit --incremental false -p tsconfig.build.json` | Verificar tipos de producción              |
+| `pnpm lint`                                                         | ESLint con correcciones automáticas        |
+| `pnpm lint --no-fix`                                                | ESLint sin reescribir archivos             |
+| `pnpm format`                                                       | Prettier sobre código y pruebas            |
+| `pnpm exec knip`                                                    | Revisar dependencias y referencias sin uso |
+
+El script `test:e2e` apunta a `test/jest-e2e.json`, que no existe actualmente. No se presenta como una suite e2e disponible.
+
+Los hooks de [`.husky`](.husky) ejecutan `pnpm test` antes del commit y Commitlint para validar el mensaje. El hook actual no ejecuta cobertura ni ESLint; esas verificaciones deben ejecutarse por separado. `prepare` inicializa Husky al instalar dependencias.
+
+## Pruebas y cobertura
+
+Las pruebas usan Jest y `ts-jest`, con mocks para drivers y servicios externos. No requieren PostgreSQL, Oracle, Loki ni un servidor HTTP real. Cubren configuración, pools, validadores SQL, casos de uso, adaptadores, herramientas MCP, transporte, observabilidad, arranque y cierre.
+
+El [informe del 19 de diciembre de 2026](docs/mcp-unit-test-report.md) registra **49 suites y 462 casos**: **446 pruebas normales aprobadas y 16 regresiones de defectos conocidos con `it.failing`**, sin fallos inesperados.
+
+Jest cuenta una prueba `it.failing` como aprobada cuando falla la expectativa del comportamiento correcto. Esos 16 casos reproducen defectos pendientes, no funcionalidades resueltas. Las cifras corresponden a esa ejecución documentada y deben regenerarse tras cambios de código.
+
+| Métrica    | Resultado documentado | Umbral global |
+| ---------- | --------------------: | ------------: |
+| Statements |               99,80 % |          90 % |
+| Líneas     |               99,78 % |          90 % |
+| Funciones  |                 100 % |          90 % |
+| Ramas      |               97,93 % |          80 % |
+
+La configuración de [Jest](jest.config.ts) considera `src/**/*.ts` y excluye declaraciones `.d.ts` y enums `.enum.ts`. El informe HTML se genera en `coverage/lcov-report/index.html`. Las pruebas se excluyen de la compilación productiva mediante `tsconfig.build.json`.
+
+En la misma revisión, TypeScript y NestJS compilaron correctamente. ESLint de las pruebas modificadas pasó, pero el análisis global detectó 1.390 errores y una advertencia preexistentes, principalmente de formato. El informe también identifica cinco posibles dependencias sin uso. Estos resultados no equivalen a una aprobación de SonarQube ni a pruebas de integración con motores reales.
+
+## Compilación y Docker
+
+Para ejecutar la compilación en el entorno de destino:
 
 ```bash
 pnpm build
 pnpm start:prod
 ```
 
-Si seleccionas Loki, proporciona su URL y disponibilidad.
+Configura `ENVIRONMENT=PROD`, el archivo de conexiones y los servicios externos correspondientes. El proceso gestiona `SIGINT` y `SIGTERM` mediante `app.close()`, activando los hooks de cierre de módulos.
 
-### Docker
-
-El [Dockerfile](Dockerfile) compila en una etapa separada y ejecuta la aplicación con Node.js 26 como usuario `node`, con dependencias de producción. Utiliza pnpm 12.15.0 y el lockfile existente. No incorpora archivos `.env` a la imagen.
+El [Dockerfile](Dockerfile) usa una compilación multietapa con Node.js 26 y pnpm 12.15.0. La imagen final ejecuta como usuario `node`, contiene dependencias de producción y no copia `.env` ni el archivo de conexiones.
 
 ```bash
-docker build -t base-nestjs-backend:local .
-docker run --rm --name base-nestjs-backend -p 3210:3210 base-nestjs-backend:local
+docker build -t mcp-db:local .
 ```
 
-La imagen usa por defecto `PORT=3210`, `ENVIRONMENT=PROD`, `LOG_MODE=log4js`, `LOG_LEVEL=INFO` y `LOG_DIR=/app/logs`. Comprueba `/health/live` para determinar su estado de salud. Puedes sobrescribir variables con `-e` o `--env-file .env`; si cambias `PORT`, ajusta también el puerto interno de `-p`.
+Ejemplo de ejecución: reemplaza `/ruta/absoluta/connections.json` por un archivo existente y legible por el usuario del contenedor. En Windows utiliza la ruta absoluta correspondiente en `source`.
 
-Para conservar los archivos de log, añade `--mount source=backend-logs,target=/app/logs` a `docker run`. Si utilizas Loki, configura una URL accesible desde el contenedor: `127.0.0.1` identifica al propio contenedor. No se incluye Docker Compose.
-
-## Pruebas y cobertura
-
-Las pruebas `*.spec.ts` están junto al código que verifican. Utilizan Jest, `ts-jest` y mocks para aislar servicios externos: no requieren Loki, bases de datos ni un servidor HTTP real.
-
-Verifican configuración, controladores, métricas, middleware, interceptor, loggers, utilidades, errores, selección de providers, arranque y cierre. Swagger y Terminus se simulan en las suites correspondientes; las pruebas no verifican su integración real.
-
-Última ejecución verificada el **17 de noviembre de 2026**: **115 pruebas exitosas en 19 suites, sin fallos**.
-
-| Métrica    | Cobertura |
-| ---------- | --------- |
-| Sentencias | 99,73 %   |
-| Ramas      | 97,11 %   |
-| Funciones  | 100 %     |
-| Líneas     | 99,70 %   |
-
-Jest exige un mínimo global del **80 %** en las cuatro métricas. La cobertura considera `src/**/*.ts` y excluye declaraciones `.d.ts` y enums `.enum.ts`. El informe HTML se genera en `coverage/lcov-report/index.html`.
-
-El [informe de resultados](docs/unit-test-results.md) incluye el inventario de archivos, las ramas defensivas pendientes, los problemas encontrados y las recomendaciones.
-
-## Estructura
-
-```text
-src/
-├── @types/express/       # Extensiones de tipos de Express
-├── health/               # Comprobaciones de vida y disponibilidad
-├── metrics/              # Servicio, controlador y middleware de métricas
-├── shared/
-│   ├── controllers/      # Transformación común de excepciones
-│   ├── dto/              # Respuesta común
-│   ├── errors/           # Errores de repositorio y casos de uso
-│   ├── interceptors/     # Registro de solicitudes HTTP
-│   ├── services/         # Loggers Log4js y Loki
-│   └── utils/            # Identificadores y composición de esquemas
-├── app.config.ts         # Configuración y esquema Joi
-├── app.config.module.ts  # Carga y validación del entorno
-├── app.module.ts         # Composición de módulos
-└── main.ts               # Arranque y cierre
+```bash
+docker run --rm --name mcp-db -p 3210:3210 --mount type=bind,source=/ruta/absoluta/connections.json,target=/app/connections.json,readonly -e CONNECTIONS_FILE=/app/connections.json mcp-db:local
 ```
 
-Consulta la [documentación técnica](docs/base.md) para el detalle de arquitectura, configuración, métricas, logs y límites actuales, y el [informe de pruebas](docs/unit-test-results.md) para los resultados de validación. El archivo `docs/unit-test-audit.md` describe una versión anterior con autenticación y persistencia; sus rutas y cifras no representan el código actual.
+La imagen define `PORT=3210`, `ENVIRONMENT=PROD`, `LOG_MODE=log4js`, `LOG_LEVEL=INFO` y `LOG_DIR=/app/logs`. El healthcheck consulta `/health/live`. Puedes usar `--env-file .env` o `-e` para sobrescribir variables; si cambia `PORT`, ajusta también el puerto interno publicado.
+
+Para conservar archivos de log, añade `--mount source=mcp-logs,target=/app/logs`. Los hosts de bases de datos y la URL de Loki deben ser accesibles desde el contenedor: `127.0.0.1` apunta al propio contenedor. El modo Oracle thick necesita una imagen adaptada con las bibliotecas cliente; el Dockerfile actual no las instala. No se incluye Docker Compose.
+
+## Estado y limitaciones
+
+El proyecto no aplica guards de autenticación a MCP ni autorización por herramienta o `connectionId`. El esquema Bearer declarado en Swagger es documental. Los usuarios de base de datos deben disponer únicamente de los permisos necesarios y el acceso al endpoint debe controlarse antes de exponerlo a clientes no confiables.
+
+Los principales hallazgos de la revisión actual son:
+
+| Área           | Limitación                                                                                                                                      |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| PostgreSQL     | `ping()` y el método de ejecución usado por metadatos no liberan clientes: pueden agotar el pool y afectar su cierre.                           |
+| Oracle SQL     | El validador no comprueba la gramática completa ni aplica una lista de funciones permitidas.                                                    |
+| CTE y UNION    | Los validadores y adaptadores tienen contratos distintos; ambos motores rechazan CTE al ejecutar y PostgreSQL rechaza UNION de nivel superior.  |
+| Límites Oracle | El adaptador de consultas reemplaza timeout y máximo de filas por valores fijos.                                                                |
+| Configuración  | El JSON de conexiones se interpreta sin validación estructural; el ejemplo PostgreSQL conserva nombres de campos incompatibles con el servicio. |
+| Errores MCP    | `oracle_execute_query` publica `Error.message` sin saneamiento; no existe una política central de errores públicos para todas las herramientas. |
+| Esquemas       | No se aplica una lista de esquemas autorizados. Los filtros del catálogo no equivalen a autorización de consultas.                              |
+| Logging        | El logger seleccionado no está instalado como logger global de NestJS en el arranque actual.                                                    |
+
+Los catálogos omiten `user` y `password`, pero publican datos de infraestructura. Las consultas pueden devolver datos sensibles accesibles al usuario de la base. Las anotaciones MCP de solo lectura y la cobertura de pruebas no sustituyen los permisos efectivos ni garantizan ausencia de efectos laterales.
+
+Consulta los documentos de cada módulo para los detalles y el [informe de pruebas](docs/mcp-unit-test-report.md) para las regresiones reproducibles. Quedan pendientes pruebas de integración de tipos, permisos, timeouts reales, concurrencia, saturación de pools y clientes MCP.
+
+## Licencia
+
+El proyecto declara licencia [MIT](LICENSE).
