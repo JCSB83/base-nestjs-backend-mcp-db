@@ -17,15 +17,10 @@ export class PostgreSQLExecuteQueryTool implements McpToolRegister {
             'postgresql_execute_query',
             {
                 title: 'Execute PostgreSQL query',
-                description:
-                    'Executes a single read-only SELECT query against PostgreSQL. ' +
-                    'Supports parameterized queries using $1, $2, etc. ' +
-                    'Results are limited by the server configuration.',
+                description: 'Executes a single read-only SELECT query against the specified PostgreSQL connection. Supports positional parameters using $1, $2, etc. Results are subject to configured row limits and execution timeouts.',
                 inputSchema: {
-                    sql: z.string()
-                        .trim()
-                        .min(1)
-                        .describe('PostgreSQL SELECT statement'),
+                    connectionId: z.string().trim().min(1).describe('PostgreSQL connection id'),
+                    sql: z.string().trim().min(1).describe('PostgreSQL SELECT statement'),
                     parameters: z.array(
                         z.union([
                             z.string(),
@@ -44,8 +39,8 @@ export class PostgreSQLExecuteQueryTool implements McpToolRegister {
                     openWorldHint: false,
                 },
             },
-            async ({ sql, parameters }) => {
-                const rows = await this.executeQueryUseCase.execute(sql, parameters ?? []);
+            async ({ connectionId, sql, parameters }) => {
+                const rows = await this.executeQueryUseCase.execute(connectionId, sql, parameters ?? []);
                 return {
                     content: [
                         {

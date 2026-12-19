@@ -9,12 +9,12 @@ export class PostgreSQLQueryAdapter implements PostgreSQLQueryPort {
     constructor(private readonly postgresqlService: PostgreSQLService,
                 private readonly config: PostgreSQLConfig) {}
 
-    async executeQuery(sql: string, parameters: readonly unknown[] = []): Promise<Record<string, unknown>[]> {
+    async executeQuery(connectionId: string, sql: string, parameters: readonly unknown[] = []): Promise<Record<string, unknown>[]> {
         this.validateQuery(sql);
 
         const normalizedSql = sql.trim().replace(/;\s*$/, '');
         const limitedSql = `SELECT * FROM (${normalizedSql}) AS mcp_result LIMIT ${this.config.maxRows}`;
-        const client = await this.postgresqlService.getConnection();
+        const client = await this.postgresqlService.getConnection(connectionId);
         let destroyConnection = false;
 
         try {

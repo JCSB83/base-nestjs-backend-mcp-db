@@ -6,7 +6,7 @@ import type { PostgreSQLColumn } from '../../domain/models/postgresql-column.mod
 export class DescribeTableUseCase {
     constructor(private readonly metadataPort: PostgreSQLMetadataPort) {}
 
-    async execute(schema: string, table: string): Promise<PostgreSQLColumn[]> {
-        return this.metadataPort.describeTable(schema, table);
+    async execute(connectionId: string, schema: string, table: string): Promise<PostgreSQLColumn[]> {
+        return this.metadataPort.describeTable(connectionId, schema, table);
     }
 }

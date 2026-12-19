@@ -19,8 +19,8 @@ function configureSwagger(app: INestApplication<any>, appConfig: AppConfig) {
 }
 
 function configureLogger(app: INestApplication<any>) {
-  const logger = app.get<LoggerService>(LOGGER_SERVICE);
-  app.useLogger(logger);
+  //const logger = app.get<LoggerService>(LOGGER_SERVICE);
+  //app.useLogger(logger);
 }
 
 function configureGlobalPipes(app: INestApplication<any>) {

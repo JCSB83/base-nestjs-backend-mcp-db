@@ -3,6 +3,7 @@ import { McpTool } from '@/modules/mcp/infrastructure/decorators/mcp-tool.decora
 import { McpToolRegister } from '@/modules/mcp/infrastructure/contracts/mcp-tool.port';
 import { ListSchemasUseCase } from '../../../application/use-cases/list-schemas.use-case';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
 
 @Injectable()
 @McpTool()
@@ -16,10 +17,10 @@ export class PostgreSQLListSchemasTool implements McpToolRegister {
             'postgresql_list_schemas',
             {
                 title: 'List PostgreSQL schemas',
-                description:
-                    'Lists accessible PostgreSQL schemas, ' +
-                    'including their names and owners.',
-                inputSchema: {},
+                description: 'Lists accessible schemas within the specified PostgreSQL connection, including schema names and owners.',
+                inputSchema: {
+                    connectionId: z.string().trim().min(1).describe('PostgreSQL connection id')
+                },
                 annotations: {
                     readOnlyHint: true,
                     destructiveHint: false,
@@ -27,9 +28,8 @@ export class PostgreSQLListSchemasTool implements McpToolRegister {
                     openWorldHint: false,
                 },
             },
-            async () => {
-                const schemas = await this.listSchemasUseCase.execute();
-
+            async ({ connectionId }) => {
+                const schemas = await this.listSchemasUseCase.execute(connectionId);
                 return {
                     content: [
                         {

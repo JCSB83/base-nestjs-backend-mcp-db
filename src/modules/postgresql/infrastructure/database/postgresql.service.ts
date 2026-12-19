@@ -1,69 +1,106 @@
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Pool } from 'pg';
 import type { PoolClient, QueryResultRow } from 'pg';
+import { PostgreSQLConnection } from '../../domain/models/postgresql-connection.model';
+import { PostgreSQLConfig } from '../../postgresql.config';
+import { PostgreSQLConnectionInfo } from '../../domain/models/postgresql-connection-info.model';
 
 @Injectable()
 export class PostgreSQLService implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(PostgreSQLService.name);
-    private pool!: Pool;
+    private readonly pools = new Map<string, Pool>();
 
-    constructor(private readonly configService: ConfigService) {}
+    constructor(private readonly postgreSQLConfig: PostgreSQLConfig) {}
 
     async onModuleInit(): Promise<void> {
-        await this.initializePool();
-    }
-
-    async onModuleDestroy(): Promise<void> {
-        if (this.pool) {
-            await this.pool.end();
-            this.logger.log('PostgreSQL connection pool closed');
+        try {
+            for (const connection of this.postgreSQLConfig.connections) {
+                if (this.pools.has(connection.id)) {
+                    throw new Error(`Duplicate PostgreSQL connection: ${connection.id}`);
+                }
+                await this.initializePool(connection);
+                await this.ping(connection.id);
+            }
+            this.logger.log('PostgreSQL database connections verified');
+        } catch (error) {
+            await this.onModuleDestroy();
+            throw error;
         }
     }
 
-    private async initializePool(): Promise<void> {
-        this.pool = new Pool({
-            host: this.configService.getOrThrow<string>('POSTGRES_HOST'),
-            port: this.configService.getOrThrow<number>('POSTGRES_PORT'),
-            database: this.configService.getOrThrow<string>('POSTGRES_DATABASE'),
-            user: this.configService.getOrThrow<string>('POSTGRES_USER'),
-            password: this.configService.getOrThrow<string>('POSTGRES_PASSWORD'),
-            ssl: this.configService.getOrThrow<boolean>('POSTGRES_SSL'),
-            min: this.configService.getOrThrow<number>('POSTGRES_POOL_MIN'),
-            max: this.configService.getOrThrow<number>('POSTGRES_POOL_MAX'),
-            idleTimeoutMillis: this.configService.getOrThrow<number>('POSTGRES_IDLE_TIMEOUT'),
-            connectionTimeoutMillis: this.configService.getOrThrow<number>('POSTGRES_CONNECTION_TIMEOUT'),
-            statement_timeout: this.configService.getOrThrow<number>('POSTGRES_QUERY_TIMEOUT'),
-            application_name: 'mcp-postgresql',
-        });
+    async onModuleDestroy(): Promise<void> {
+        for (const [connectionId, pool] of this.pools) {
+            try {
+                await pool.end()
+                this.pools.delete(connectionId);
+                this.logger.log(`PostgreSQL pool closed: ${connectionId}`);
+            } catch (error) {
+                this.logger.error(`Error closing PostgreSQL pool: ${connectionId}`, error);
+            }
+        }
+    }
 
-        this.pool.on('error', (error: Error) => {
+    private async initializePool(connection: PostgreSQLConnection): Promise<void> {
+        const pool = new Pool({
+            host: connection.host,
+            port: connection.port,
+            database: connection.database,
+            user: connection.user,
+            password: connection.password,
+            ssl: connection.ssl,
+            min: connection.min,
+            max: connection.max,
+            idleTimeoutMillis: connection.idleTimeoutMillis,
+            connectionTimeoutMillis: connection.connectionTimeoutMillis,
+            statement_timeout: connection.statement_timeout,
+            application_name: connection.application_name,
+        });
+        pool.on('error', (error: Error) => {
             this.logger.error(
                 'Unexpected PostgreSQL pool error',
                 error.stack,
             );
         });
+        this.pools.set(connection.id, pool);
+    }
 
-        try {
-            await this.ping();
-            this.logger.log('PostgreSQL connection pool initialized');
-        } catch (error) {
-            await this.pool.end();
-            throw error;
+    getPool(connectionId: string): Pool {
+        const pool = this.pools.get(connectionId);
+        if (!pool) {
+            throw new Error(`PostgreSQL connection not found: ${connectionId}`);
         }
+        return pool;
+    }
+    
+    getConnections(): PostgreSQLConnectionInfo[] {
+        return this.postgreSQLConfig.connections.map(
+            connection => this.toConnectionInfo(connection),
+        );
+    }
+    
+    private toConnectionInfo(connection: PostgreSQLConnection): PostgreSQLConnectionInfo {
+        return {
+            id: connection.id,
+            description: connection.description,
+            host: connection.host,
+            port: connection.port,
+            database: connection.database,
+        };
     }
 
-    async getConnection(): Promise<PoolClient> {
-        return this.pool.connect();
+    async getConnection(connectionId: string): Promise<PoolClient> {
+        return this.getPool(connectionId).connect();
     }
 
-    async ping(): Promise<boolean> {
-        await this.pool.query('SELECT 1');
+    async ping(connectionId: string): Promise<boolean> {
+        const connection = await this.getConnection(connectionId);
+        await connection.query('SELECT 1');
         return true;
     }
 
-    async executeQuery<T extends QueryResultRow>(sql: string, parameters: readonly unknown[] = []): Promise<T[]> {
-        const result = await this.pool.query<T>(sql, [...parameters]);
+    async executeQuery<T extends QueryResultRow>(connectionId: string, sql: string, parameters: readonly unknown[] = []): Promise<T[]> {
+        const connection = await this.getConnection(connectionId);
+        const result = await connection.query<T>(sql, [...parameters]);
         return result.rows;
     }
 }

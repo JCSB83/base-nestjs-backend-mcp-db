@@ -4,12 +4,17 @@ import type { PostgreSQLSchema } from '../../domain/models/postgresql-schema.mod
 import type { PostgreSQLTable } from '../../domain/models/postgresql-table.model';
 import type { PostgreSQLColumn } from '../../domain/models/postgresql-column.model';
 import { PostgreSQLService } from '../database/postgresql.service';
+import { PostgreSQLConnectionInfo } from '../../domain/models/postgresql-connection-info.model';
 
 @Injectable()
 export class PostgreSQLMetadataAdapter implements PostgreSQLMetadataPort {
     constructor(private readonly postgresqlService: PostgreSQLService) {}
 
-    async listSchemas(): Promise<PostgreSQLSchema[]> {
+    listConnections(): PostgreSQLConnectionInfo[] {
+        return this.postgresqlService.getConnections();
+    }
+
+    async listSchemas(connectionId: string): Promise<PostgreSQLSchema[]> {
         const sql = `
             SELECT
                 schema_name AS "name",
@@ -24,10 +29,10 @@ export class PostgreSQLMetadataAdapter implements PostgreSQLMetadataPort {
             ORDER BY schema_name
         `;
 
-        return this.postgresqlService.executeQuery<PostgreSQLSchema>(sql);
+        return this.postgresqlService.executeQuery<PostgreSQLSchema>(connectionId, sql);
     }
 
-    async listTables(schema: string): Promise<PostgreSQLTable[]> {
+    async listTables(connectionId: string, schema: string): Promise<PostgreSQLTable[]> {
         const sql = `
             SELECT
                 table_schema AS "schema",
@@ -38,10 +43,10 @@ export class PostgreSQLMetadataAdapter implements PostgreSQLMetadataPort {
             ORDER BY table_name
         `;
 
-        return this.postgresqlService.executeQuery<PostgreSQLTable>(sql, [schema]);
+        return this.postgresqlService.executeQuery<PostgreSQLTable>(connectionId, sql, [schema]);
     }
 
-    async describeTable(schema: string, table: string): Promise<PostgreSQLColumn[]> {
+    async describeTable(connectionId: string, schema: string, table: string): Promise<PostgreSQLColumn[]> {
         const sql = `
             SELECT
                 column_name AS "name",
@@ -61,6 +66,6 @@ export class PostgreSQLMetadataAdapter implements PostgreSQLMetadataPort {
             ORDER BY ordinal_position
         `;
 
-        return this.postgresqlService.executeQuery<PostgreSQLColumn>(sql, [schema, table]);
+        return this.postgresqlService.executeQuery<PostgreSQLColumn>(connectionId, sql, [schema, table]);
     }
 }

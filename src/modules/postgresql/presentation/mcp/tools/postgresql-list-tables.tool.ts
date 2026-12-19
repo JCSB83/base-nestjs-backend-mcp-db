@@ -17,14 +17,10 @@ export class PostgreSQLListTablesTool implements McpToolRegister {
             'postgresql_list_tables',
             {
                 title: 'List PostgreSQL tables',
-                description:
-                    'Lists accessible tables and views within a PostgreSQL schema, ' +
-                    'including their names and types.',
+                description: 'Lists accessible tables and views within the specified PostgreSQL connection and schema, including their names and types.',
                 inputSchema: {
-                    schema: z.string()
-                        .trim()
-                        .min(1)
-                        .describe('PostgreSQL schema name'),
+                    connectionId: z.string().trim().min(1).describe('PostgreSQL connection id'),
+                    schema: z.string().trim().min(1).describe('PostgreSQL schema name'),
                 },
                 annotations: {
                     readOnlyHint: true,
@@ -33,8 +29,8 @@ export class PostgreSQLListTablesTool implements McpToolRegister {
                     openWorldHint: false,
                 },
             },
-            async ({ schema }) => {
-                const tables = await this.listTablesUseCase.execute(schema);
+            async ({ connectionId, schema }) => {
+                const tables = await this.listTablesUseCase.execute(connectionId, schema);
 
                 return {
                     content: [

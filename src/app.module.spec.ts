@@ -11,6 +11,7 @@ jest.mock('./modules/postgresql/postgresql.module', () => ({
   PostgreSQLModule: class {},
 }));
 jest.mock('./modules/mcp/mcp.module', () => ({ McpModule: class {} }));
+jest.mock('./modules/oracle/oracle.module', () => ({ OracleModule: class {} }));
 
 describe('AppModule', () => {
   afterEach(() => jest.restoreAllMocks());

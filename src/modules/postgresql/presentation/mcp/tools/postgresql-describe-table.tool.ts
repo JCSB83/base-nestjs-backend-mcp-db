@@ -17,11 +17,9 @@ export class PostgreSQLDescribeTableTool implements McpToolRegister {
             'postgresql_describe_table',
             {
                 title: 'Describe PostgreSQL table',
-                description:
-                    'Returns the column definitions of a PostgreSQL table, ' +
-                    'including data types, nullability, default values, ' +
-                    'precision, identity and generated columns.',
+                description: 'Returns the column definitions of a PostgreSQL table, including column names, data types, nullability, default values, precision, identity and generated columns. Use this tool to understand the table structure before executing queries.',
                 inputSchema: {
+                    connectionId: z.string().trim().min(1).describe('PostgreSQL connection id'),
                     schema: z.string().trim().min(1).describe('PostgreSQL schema name'),
                     table: z.string().trim().min(1).describe('PostgreSQL table name'),
                 },
@@ -32,8 +30,8 @@ export class PostgreSQLDescribeTableTool implements McpToolRegister {
                     openWorldHint: false,
                 },
             },
-            async ({ schema, table }) => {
-                const columns = await this.describeTableUseCase.execute(schema, table);
+            async ({ connectionId, schema, table }) => {
+                const columns = await this.describeTableUseCase.execute(connectionId, schema, table);
                 return {
                     content: [
                         {

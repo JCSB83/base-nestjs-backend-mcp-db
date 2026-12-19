@@ -3,8 +3,9 @@ import { ConfigModule } from '@nestjs/config';
 import { AppConfig, appConfigSchema } from './app.config';
 import { Utils } from './modules/shared/utils/utils';
 import { postgresqlConfigSchema } from './modules/postgresql/postgresql.config';
+import { oracleConfigSchema } from './modules/oracle/oracle.config';
 
-const validationSchema = Utils.mergeConfigSchemas(appConfigSchema, postgresqlConfigSchema);
+const validationSchema = Utils.mergeConfigSchemas(appConfigSchema, postgresqlConfigSchema, oracleConfigSchema);
 
 @Global()
 @Module({

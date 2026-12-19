@@ -28,3 +28,5 @@ lerna-debug.log*
 
 # TypeScript
 *.tsbuildinfo
+
+/config/connections.json

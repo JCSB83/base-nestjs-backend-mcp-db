@@ -5,6 +5,7 @@ import { MetricsModule } from './modules/metrics/metrics.module';
 import { SharedModule } from './modules/shared/shared.module';
 import { PostgreSQLModule } from './modules/postgresql/postgresql.module';
 import { McpModule } from './modules/mcp/mcp.module';
+import { OracleModule } from './modules/oracle/oracle.module';
 
 @Module({
   imports: [
@@ -13,7 +14,8 @@ import { McpModule } from './modules/mcp/mcp.module';
     MetricsModule,
     SharedModule,
     McpModule,
-    PostgreSQLModule
+    PostgreSQLModule,
+    OracleModule
   ],
 })
 export class AppModule implements OnModuleInit {

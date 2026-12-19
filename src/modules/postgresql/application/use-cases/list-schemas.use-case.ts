@@ -6,7 +6,7 @@ import type { PostgreSQLSchema } from '../../domain/models/postgresql-schema.mod
 export class ListSchemasUseCase {
     constructor(private readonly metadataPort: PostgreSQLMetadataPort) {}
 
-    async execute(): Promise<PostgreSQLSchema[]> {
-        return this.metadataPort.listSchemas();
+    async execute(connectionId: string): Promise<PostgreSQLSchema[]> {
+        return this.metadataPort.listSchemas(connectionId);
     }
 }

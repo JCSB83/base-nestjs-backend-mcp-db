@@ -17,23 +17,14 @@ describe('AppConfigModule', () => {
     ENVIRONMENT: 'QA',
     LOG_MODE: 'log4js',
     LOG_LEVEL: 'INFO',
-    POSTGRES_HOST: 'localhost',
-    POSTGRES_PORT: '5432',
-    POSTGRES_DATABASE: 'test_db',
-    POSTGRES_USER: 'test_user',
-    POSTGRES_PASSWORD: 'test_password',
-    POSTGRES_SSL: 'false',
-    POSTGRES_POOL_MIN: '0',
-    POSTGRES_POOL_MAX: '10',
-    POSTGRES_IDLE_TIMEOUT: '30000',
-    POSTGRES_CONNECTION_TIMEOUT: '5000',
     POSTGRES_QUERY_TIMEOUT: '10000',
-    POSTGRES_ALLOWED_SCHEMAS: 'public',
+    POSTGRES_MAX_ROWS: '25',
+    ORACLE_MAX_ROWS: '50',
   };
 
   afterEach(() => jest.restoreAllMocks());
 
-  it('valida globalmente, convierte valores y conserva variables ajenas', () => {
+  it('validates globally, converts limits and preserves unknown settings', () => {
     expect(options?.isGlobal).toBe(true);
     if (!validate) throw new Error('Missing validator');
     const result: unknown = validate({ ...base, EXTRA_VAR: 'preserved' });
@@ -46,43 +37,41 @@ describe('AppConfigModule', () => {
       APP_VERSION: '1.0.0',
       LOG_DIR: './logs',
       LOG_NAME: 'base-nestjs-backend-mcp-db',
-      POSTGRES_PORT: 5432,
-      POSTGRES_SSL: false,
-      POSTGRES_POOL_MIN: 0,
-      POSTGRES_POOL_MAX: 10,
-      POSTGRES_IDLE_TIMEOUT: 30000,
-      POSTGRES_CONNECTION_TIMEOUT: 5000,
       POSTGRES_QUERY_TIMEOUT: 10000,
+      POSTGRES_MAX_ROWS: 25,
+      ORACLE_MAX_ROWS: 50,
+      ORACLE_MODE: 'thin',
+      CONNECTIONS_FILE: 'config/connections.json',
     });
   });
 
-  it('informa conjuntamente errores de configuración', () => {
+  it('reports errors from all schemas without aborting early', () => {
     if (!validate) throw new Error('Missing validator');
     expect(() =>
       validate({
         ...base,
         PORT: -1,
         ENVIRONMENT: 'invalid',
-        POSTGRES_HOST: undefined,
-        POSTGRES_SSL: 'invalid',
+        POSTGRES_MAX_ROWS: 0,
+        ORACLE_MODE: 'invalid',
       }),
     ).toThrow(
-      /Config validation error:.*PORT.*ENVIRONMENT.*POSTGRES_HOST.*POSTGRES_SSL/,
+      /Config validation error:.*PORT.*ENVIRONMENT.*POSTGRES_MAX_ROWS.*ORACLE_MODE/,
     );
   });
 
   it.each([
-    ['POSTGRES_HOST', undefined, '"POSTGRES_HOST" is required'],
-    ['POSTGRES_PORT', 'invalid', '"POSTGRES_PORT" must be a number'],
-    ['POSTGRES_SSL', 'invalid', '"POSTGRES_SSL" must be a boolean'],
-  ] as const)('rechaza %s con valor %s', (key, value, message) => {
+    ['PORT', undefined, '"PORT" is required'],
+    ['POSTGRES_MAX_ROWS', 'invalid', '"POSTGRES_MAX_ROWS" must be a number'],
+    ['ORACLE_MAX_ROWS', 'invalid', '"ORACLE_MAX_ROWS" must be a number'],
+  ] as const)('rejects %s with value %s', (key, value, message) => {
     if (!validate) throw new Error('Missing validator');
     expect(() => validate({ ...base, [key]: value })).toThrow(
       new Error(`Config validation error: ${message}`),
     );
   });
 
-  it('registra su inicialización', () => {
+  it('logs initialization', () => {
     jest.spyOn(Logger, 'log').mockImplementation(() => undefined);
     new AppConfigModule().onModuleInit();
     expect(jest.mocked(Logger).log).toHaveBeenCalledWith(

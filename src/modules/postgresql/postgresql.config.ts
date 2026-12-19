@@ -1,41 +1,34 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import * as Joi from 'joi';
+import { PostgreSQLConnection } from './domain/models/postgresql-connection.model';
 
 @Injectable()
 export class PostgreSQLConfig {
-    constructor(private readonly configService: ConfigService) {}
+    private readonly _connections: PostgreSQLConnection[];
 
-    get host(): string { return this.configService.getOrThrow<string>('POSTGRES_HOST'); }
-    get port(): number { return this.configService.getOrThrow<number>('POSTGRES_PORT'); }
-    get database(): string { return this.configService.getOrThrow<string>('POSTGRES_DATABASE'); }
-    get user(): string { return this.configService.getOrThrow<string>('POSTGRES_USER'); }
-    get password(): string { return this.configService.getOrThrow<string>('POSTGRES_PASSWORD'); }
-    get ssl(): boolean { return this.configService.getOrThrow<boolean>('POSTGRES_SSL'); }
-    get poolMin(): number { return this.configService.getOrThrow<number>('POSTGRES_POOL_MIN'); }
-    get poolMax(): number { return this.configService.getOrThrow<number>('POSTGRES_POOL_MAX'); }
-    get idleTimeout(): number { return this.configService.getOrThrow<number>('POSTGRES_IDLE_TIMEOUT'); }
-    get connectionTimeout(): number { return this.configService.getOrThrow<number>('POSTGRES_CONNECTION_TIMEOUT'); }
-    get queryTimeout(): number { return this.configService.getOrThrow<number>('POSTGRES_QUERY_TIMEOUT'); }
+    constructor(private readonly configService: ConfigService) {
+        const path = resolve(
+            process.cwd(),
+            this.configService.getOrThrow<string>('CONNECTIONS_FILE'),
+        );
+        const content = readFileSync(path, 'utf8');
+        const data = JSON.parse(content);
+        this._connections = data.postgresql as PostgreSQLConnection[];
+    }
+
+    get connections(): PostgreSQLConnection[] { 
+        return [...this._connections]; 
+    };
+
     get maxRows(): number { return this.configService.getOrThrow<number>('POSTGRES_MAX_ROWS'); }
-    get allowedSchemas(): string[] { return this.configService.getOrThrow<string>('POSTGRES_ALLOWED_SCHEMAS')
-        .split(',')
-        .map(schema => schema.trim())
-        .filter(Boolean);
-    }    
+    get queryTimeout(): number { return this.configService.getOrThrow<number>('POSTGRES_QUERY_TIMEOUT'); }
 }
 
 export const postgresqlConfigSchema = Joi.object({
-    POSTGRES_HOST: Joi.string().required(),
-    POSTGRES_PORT: Joi.number().required(),
-    POSTGRES_DATABASE: Joi.string().required(),
-    POSTGRES_USER: Joi.string().required(),
-    POSTGRES_PASSWORD: Joi.string().required(),
-    POSTGRES_SSL: Joi.boolean().required(),
-    POSTGRES_POOL_MIN: Joi.number().required(),
-    POSTGRES_POOL_MAX: Joi.number().required(),
-    POSTGRES_IDLE_TIMEOUT: Joi.number().required(),
-    POSTGRES_CONNECTION_TIMEOUT: Joi.number().required(),
-    POSTGRES_QUERY_TIMEOUT: Joi.number().required(),
-    POSTGRES_ALLOWED_SCHEMAS: Joi.string().required(),
+    CONNECTIONS_FILE: Joi.string().default('config/connections.json'),
+    POSTGRES_MAX_ROWS: Joi.number().integer().min(1).empty('').default(100),
+    POSTGRES_QUERY_TIMEOUT: Joi.number().integer().min(1).empty('').default(30000),
 });
