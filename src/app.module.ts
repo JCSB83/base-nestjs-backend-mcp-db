@@ -11,11 +11,11 @@ import { OracleModule } from './modules/oracle/oracle.module';
   imports: [
     AppConfigModule,
     HealthModule,
-    MetricsModule,
     SharedModule,
-    McpModule,
+    MetricsModule,
     PostgreSQLModule,
-    OracleModule
+    OracleModule,
+    McpModule,
   ],
 })
 export class AppModule implements OnModuleInit {

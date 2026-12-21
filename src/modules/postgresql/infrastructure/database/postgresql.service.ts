@@ -4,6 +4,7 @@ import type { PoolClient, QueryResultRow } from 'pg';
 import { PostgreSQLConnection } from '../../domain/models/postgresql-connection.model';
 import { PostgreSQLConfig } from '../../postgresql.config';
 import { PostgreSQLConnectionInfo } from '../../domain/models/postgresql-connection-info.model';
+import { PostgreSQLPoolMetrics } from '../../domain/models/postgresql-pool-metrics.model';
 
 @Injectable()
 export class PostgreSQLService implements OnModuleInit, OnModuleDestroy {
@@ -18,7 +19,7 @@ export class PostgreSQLService implements OnModuleInit, OnModuleDestroy {
                 if (this.pools.has(connection.id)) {
                     throw new Error(`Duplicate PostgreSQL connection: ${connection.id}`);
                 }
-                await this.initializePool(connection);
+                this.initializePool(connection);
                 await this.ping(connection.id);
             }
             this.logger.log('PostgreSQL database connections verified');
@@ -40,7 +41,7 @@ export class PostgreSQLService implements OnModuleInit, OnModuleDestroy {
         }
     }
 
-    private async initializePool(connection: PostgreSQLConnection): Promise<void> {
+    private initializePool(connection: PostgreSQLConnection): void {
         const pool = new Pool({
             host: connection.host,
             port: connection.port,
@@ -56,15 +57,13 @@ export class PostgreSQLService implements OnModuleInit, OnModuleDestroy {
             application_name: connection.application_name,
         });
         pool.on('error', (error: Error) => {
-            this.logger.error(
-                'Unexpected PostgreSQL pool error',
-                error.stack,
-            );
+            this.logger.error(`Unexpected PostgreSQL pool error: ${connection.id}`, error.stack);
         });
         this.pools.set(connection.id, pool);
+        this.logger.log(`PostgreSQL pool initialized: ${connection.id}`);
     }
 
-    getPool(connectionId: string): Pool {
+    private getPool(connectionId: string): Pool {
         const pool = this.pools.get(connectionId);
         if (!pool) {
             throw new Error(`PostgreSQL connection not found: ${connectionId}`);
@@ -72,7 +71,15 @@ export class PostgreSQLService implements OnModuleInit, OnModuleDestroy {
         return pool;
     }
     
-    getConnections(): PostgreSQLConnectionInfo[] {
+    getConnectionInfo(connectionId: string): PostgreSQLConnectionInfo {
+        const connection = this.postgreSQLConfig.connections.find(c => c.id === connectionId);
+        if (!connection) {
+            throw new Error(`PostgreSQL connection not found: ${connectionId}`);
+        }
+        return this.toConnectionInfo(connection);
+    }
+
+    getConnectionsInfo(): PostgreSQLConnectionInfo[] {
         return this.postgreSQLConfig.connections.map(
             connection => this.toConnectionInfo(connection),
         );
@@ -85,6 +92,7 @@ export class PostgreSQLService implements OnModuleInit, OnModuleDestroy {
             host: connection.host,
             port: connection.port,
             database: connection.database,
+            allowedSchemas: connection.allowedSchemas
         };
     }
 
@@ -93,14 +101,33 @@ export class PostgreSQLService implements OnModuleInit, OnModuleDestroy {
     }
 
     async ping(connectionId: string): Promise<boolean> {
-        const connection = await this.getConnection(connectionId);
-        await connection.query('SELECT 1');
+        await this.executeQuery(connectionId, 'SELECT 1');
         return true;
     }
 
     async executeQuery<T extends QueryResultRow>(connectionId: string, sql: string, parameters: readonly unknown[] = []): Promise<T[]> {
         const connection = await this.getConnection(connectionId);
-        const result = await connection.query<T>(sql, [...parameters]);
-        return result.rows;
+        try {
+            const result = await connection.query<T>(sql, [...parameters]);
+            return result.rows;
+        } finally {
+            connection.release();
+        }
+    }
+
+    getPoolMetrics(): PostgreSQLPoolMetrics[] {
+        const metrics: PostgreSQLPoolMetrics[] = [];
+        for (const [connectionId, pool] of this.pools) {
+            metrics.push({
+                connectionId,
+                connectionsOpen: pool.totalCount,
+                connectionsInUse: pool.totalCount - pool.idleCount,
+                connectionsIdle: pool.idleCount,
+                connectionsWaiting: pool.waitingCount,
+                poolMin: pool.options.min ?? 0,
+                poolMax: pool.options.max ?? 10,
+            });
+        }
+        return metrics;
     }
 }

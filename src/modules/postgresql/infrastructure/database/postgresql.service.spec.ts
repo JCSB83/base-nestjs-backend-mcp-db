@@ -69,8 +69,8 @@ describe('PostgreSQLService connection registry', () => {
     };
     expect(Pool).toHaveBeenCalledTimes(1);
     expect(Pool).toHaveBeenCalledWith(settings);
-    expect(service.getPool('pg-a')).toBe(pool);
-    expect(client.query).toHaveBeenCalledWith('SELECT 1');
+    await expect(service.getConnection('pg-a')).resolves.toBe(client);
+    expect(client.query).toHaveBeenCalledWith('SELECT 1', []);
     expect(pool.on).toHaveBeenCalledWith('error', expect.any(Function));
   });
   it('keeps pools separated by connection id', async () => {
@@ -81,18 +81,18 @@ describe('PostgreSQLService connection registry', () => {
       .mockReturnValueOnce(pool as unknown as Pool)
       .mockReturnValueOnce(second as unknown as Pool);
     await service.onModuleInit();
-    expect(service.getPool('pg-a')).toBe(pool);
-    expect(service.getPool('pg-b')).toBe(second);
+    await expect(service.getConnection('pg-a')).resolves.toBe(client);
+    expect(pool.connect).toHaveBeenCalledTimes(2);
     await service.getConnection('pg-b');
     expect(second.connect).toHaveBeenCalledTimes(2);
   });
-  it('rejects unknown and other-engine connection ids', () => {
-    expect(() => service.getPool('oracle-a')).toThrow(
+  it('rejects unknown and other-engine connection ids', async () => {
+    await expect(service.getConnection('oracle-a')).rejects.toThrow(
       'PostgreSQL connection not found: oracle-a',
     );
   });
   it('returns only public connection fields', () => {
-    expect(service.getConnections()).toEqual([
+    expect(service.getConnectionsInfo()).toEqual([
       {
         id: 'pg-a',
         description: 'Reporting',
@@ -101,7 +101,7 @@ describe('PostgreSQLService connection registry', () => {
         database: 'reports',
       },
     ]);
-    expect(JSON.stringify(service.getConnections())).not.toMatch(
+    expect(JSON.stringify(service.getConnectionsInfo())).not.toMatch(
       /private-user|private-password|password|user/,
     );
   });
@@ -111,7 +111,9 @@ describe('PostgreSQLService connection registry', () => {
       'Duplicate PostgreSQL connection: pg-a',
     );
     expect(pool.end).toHaveBeenCalledTimes(1);
-    expect(() => service.getPool('pg-a')).toThrow('connection not found');
+    await expect(service.getConnection('pg-a')).rejects.toThrow(
+      'connection not found',
+    );
   });
   it('cleans up after a failed startup ping', async () => {
     const error = new Error('ping failed');
@@ -124,7 +126,9 @@ describe('PostgreSQLService connection registry', () => {
     await service.onModuleDestroy();
     await service.onModuleDestroy();
     expect(pool.end).toHaveBeenCalledTimes(1);
-    expect(() => service.getPool('pg-a')).toThrow('connection not found');
+    await expect(service.getConnection('pg-a')).rejects.toThrow(
+      'connection not found',
+    );
   });
   it('logs close errors and continues closing other pools', async () => {
     const second = { ...pool, end: jest.fn().mockResolvedValue(undefined) };
@@ -149,7 +153,7 @@ describe('PostgreSQLService connection registry', () => {
     const error = new Error('pool error');
     callback(error);
     expect(errorLog).toHaveBeenCalledWith(
-      'Unexpected PostgreSQL pool error',
+      'Unexpected PostgreSQL pool error: pg-a',
       error.stack,
     );
   });
@@ -170,12 +174,12 @@ describe('PostgreSQLService connection registry', () => {
     pool.connect.mockRejectedValue(error);
     await expect(service.getConnection('pg-a')).rejects.toBe(error);
   });
-  it.failing('releases the client after startup ping [PG-01]', async () => {
+  it('releases the client after startup ping', async () => {
     await service.onModuleInit();
     expect(client.release).toHaveBeenCalledTimes(1);
   });
-  it.failing.each([false, true])(
-    'releases query clients even on error=%s [PG-01]',
+  it.each([false, true])(
+    'releases query clients even on error=%s',
     async (fails) => {
       await service.onModuleInit();
       client.release.mockClear();
@@ -188,4 +192,83 @@ describe('PostgreSQLService connection registry', () => {
       expect(client.release).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('resolves public connection information without exposing pool credentials', () => {
+    definitions.push({ ...definition, id: 'other', allowedSchemas: ['APP'] });
+    expect(service.getConnectionInfo('other')).toEqual({
+      id: 'other',
+      description: definition.description,
+      host: definition.host,
+      port: definition.port,
+      database: definition.database,
+      allowedSchemas: ['APP'],
+    });
+    expect(() => service.getConnectionInfo('missing')).toThrow(
+      'PostgreSQL connection not found: missing',
+    );
+    expect(JSON.stringify(service.getConnectionInfo('other'))).not.toMatch(
+      /private-user|private-password/,
+    );
+  });
+  it('returns no pool metrics before initialization or after shutdown', async () => {
+    expect(service.getPoolMetrics()).toEqual([]);
+    await service.onModuleInit();
+    await service.onModuleDestroy();
+    expect(service.getPoolMetrics()).toEqual([]);
+  });
+  it('reports metrics for each registered pool without credentials', async () => {
+    Object.assign(pool, {
+      totalCount: 7,
+      idleCount: 2,
+      waitingCount: 3,
+      options: { min: 1, max: 12 },
+    });
+    await service.onModuleInit();
+
+    const metrics = service.getPoolMetrics();
+
+    expect(metrics).toEqual([
+      {
+        connectionId: 'pg-a',
+        connectionsOpen: 7,
+        connectionsInUse: 5,
+        connectionsIdle: 2,
+        poolMin: 1,
+        poolMax: 12,
+        connectionsWaiting: 3,
+      },
+    ]);
+    expect(JSON.stringify(metrics)).not.toMatch(
+      /private-user|private-password/,
+    );
+  });
+
+  it('uses documented pool metric defaults when options are absent', async () => {
+    Object.assign(pool, {
+      totalCount: 0,
+      idleCount: 0,
+      waitingCount: 0,
+      options: {},
+    });
+    await service.onModuleInit();
+    expect(service.getPoolMetrics()).toEqual([
+      {
+        connectionId: 'pg-a',
+        connectionsOpen: 0,
+        connectionsInUse: 0,
+        connectionsIdle: 0,
+        connectionsWaiting: 0,
+        poolMin: 0,
+        poolMax: 10,
+      },
+    ]);
+  });
+  it('releases a failed startup ping before closing its pool', async () => {
+    client.query.mockRejectedValue(new Error('ping failed'));
+    await expect(service.onModuleInit()).rejects.toThrow('ping failed');
+    expect(client.release).toHaveBeenCalledTimes(1);
+    expect(client.release.mock.invocationCallOrder[0]).toBeLessThan(
+      pool.end.mock.invocationCallOrder[0],
+    );
+  });
 });

@@ -3,10 +3,11 @@ import oracledb from 'oracledb';
 import { OracleConfig } from '../../oracle.config';
 import { OracleConnection } from '../../domain/models/oracle-connection.model';
 import { OracleConnectionInfo } from '../../domain/models/oracle-connection-info.model';
+import { OraclePoolMetrics } from '../../domain/models/oracle-pool-metrics.model';
 
 interface OraclePoolContext {
     pool: oracledb.Pool;
-    queryTimeout: number;
+    callTimeout: number;
 }
 
 @Injectable()
@@ -64,16 +65,19 @@ export class OracleService implements OnModuleInit, OnModuleDestroy {
             poolMin: connection.poolMin,
             poolMax: connection.poolMax,
             poolIncrement: connection.poolIncrement,
-            poolTimeout: connection.poolTimeout
+            poolTimeout: connection.poolTimeout,
+            queueTimeout: connection.queueTimeout,
+            queueMax: connection.queueMax,
+            enableStatistics: true
         });
         this.pools.set(connection.id, {
             pool,
-            queryTimeout: connection.queryTimeout
+            callTimeout: connection.callTimeout
         });
         this.logger.log(`Oracle pool initialized: ${connection.id}`);
     }
 
-    getPoolContext(connectionId: string): OraclePoolContext {
+    private getPoolContext(connectionId: string): OraclePoolContext {
         const poolContext = this.pools.get(connectionId);
         if (!poolContext) {
             throw new Error(`Oracle connection not found: ${connectionId}`);
@@ -81,7 +85,15 @@ export class OracleService implements OnModuleInit, OnModuleDestroy {
         return poolContext;
     }
 
-    getConnections(): OracleConnectionInfo[] {
+    getConnectionInfo(connectionId: string): OracleConnectionInfo {
+        const connection = this.oracleConfig.connections.find(c => c.id === connectionId);
+        if (!connection) {
+            throw new Error(`Oracle connection not found: ${connectionId}`);
+        }
+        return this.toConnectionInfo(connection);
+    }
+
+    getConnectionsInfo(): OracleConnectionInfo[] {
         return this.oracleConfig.connections.map(
             connection => this.toConnectionInfo(connection),
         );
@@ -92,14 +104,24 @@ export class OracleService implements OnModuleInit, OnModuleDestroy {
             id: connection.id,
             description: connection.description,
             connectString: connection.connectString,
+            allowedSchemas: connection.allowedSchemas,
         };
     }
 
     async getConnection(connectionId: string): Promise<oracledb.Connection> {
         const poolContext = this.getPoolContext(connectionId);
         const connection = await poolContext.pool.getConnection();
-        connection.callTimeout = poolContext.queryTimeout;
-        return connection;
+        try {
+            connection.callTimeout = poolContext.callTimeout;
+            return connection;
+        } catch (error) {
+            try {
+                await connection.close();
+            } catch (closeError) {
+                this.logger.error(`Error releasing Oracle connection: ${connectionId}`, closeError);
+            }
+            throw error;
+        }
     }
 
     async ping(connectionId: string): Promise<boolean> {
@@ -124,5 +146,21 @@ export class OracleService implements OnModuleInit, OnModuleDestroy {
         } finally {
             await connection.close();
         }
+    }
+
+    getPoolMetrics(): OraclePoolMetrics[] {
+        const metrics: OraclePoolMetrics[] = [];
+        for(const [connectionId, poolContext] of this.pools) {
+            const pool = poolContext.pool;
+            metrics.push({
+                connectionId,
+                connectionsOpen: pool.connectionsOpen,
+                connectionsInUse: pool.connectionsInUse,
+                connectionsIdle: pool.connectionsOpen - pool.connectionsInUse,
+                poolMin: pool.poolMin,
+                poolMax: pool.poolMax,
+            });
+        }
+        return metrics;
     }
 }

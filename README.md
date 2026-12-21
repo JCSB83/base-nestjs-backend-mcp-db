@@ -8,24 +8,25 @@ Incluye configuración de entorno con Joi, argumentos de herramientas con Zod, p
 
 ## Documentación
 
-| Documento                                              | Contenido                                                                                    |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| [Módulo MCP](docs/mcp.md)                              | Descubrimiento, transporte HTTP, registro de herramientas, errores y extensión del servidor. |
-| [Módulo PostgreSQL](docs/postgresql.md)                | Conexiones, configuración efectiva, transacciones, política SQL, metadatos y ejemplos.       |
-| [Módulo Oracle](docs/oracle.md)                        | Conexiones, modos del driver, pools, herramientas, límites y ejemplos.                       |
-| [Informe de pruebas MCP](docs/mcp-unit-test-report.md) | Archivos, cobertura por módulo, verificaciones, defectos conocidos y pendientes.             |
+| Documento                               | Contenido                                                                                    |
+| --------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [Módulo MCP](docs/mcp.md)               | Descubrimiento, transporte HTTP, registro de herramientas, errores y extensión del servidor. |
+| [Módulo PostgreSQL](docs/postgresql.md) | Conexiones, configuración efectiva, transacciones, política SQL, metadatos y ejemplos.       |
+| [Módulo Oracle](docs/oracle.md)         | Conexiones, modos del driver, pools, herramientas, límites y ejemplos.                       |
+| [Módulo de métricas](docs/metrics.md)   | Endpoint Prometheus, instrumentación HTTP, pools, recolectores y limitaciones.               |
 
-Los documentos `docs/base.md`, `docs/unit-test-results.md` y `docs/unit-test-audit.md` contienen información de revisiones anteriores. Para el funcionamiento actual de MCP y bases de datos, utiliza los documentos de la tabla.
+Este README refleja la implementación revisada al 21 de diciembre de 2026. [docs/base.md](docs/base.md) describe la base del proyecto; los documentos de la tabla detallan los módulos actuales. Los resultados de verificación disponibles se resumen en [Pruebas y cobertura](#pruebas-y-cobertura).
 
 ## Capacidades
 
 - **Diez herramientas MCP:** cinco por motor, accesibles mediante `POST /mcp`.
-- **Múltiples conexiones:** un pool por `connectionId`, con registros independientes para PostgreSQL y Oracle.
+- **Múltiples conexiones:** un pool por `connectionId`, con registros independientes para PostgreSQL y Oracle. Un mismo ID puede existir en ambos motores.
 - **Consultas parametrizadas:** valores separados del SQL mediante `$1`, `$2`, etc. en PostgreSQL y `:1`, `:2`, etc. en Oracle.
 - **Exploración de metadatos:** conexiones, esquemas, tablas y columnas accesibles al usuario de cada base.
 - **Validación SQL:** inspección del AST PostgreSQL y política de tokens Oracle, con restricciones y limitaciones distintas.
 - **Composición modular:** dominio, puertos y casos de uso, adaptadores e interfaces MCP por motor.
-- **Observabilidad:** liveness/readiness, métricas HTTP y registro de solicitudes.
+- **Políticas de esquemas:** `allowedSchemas` por conexión para operaciones de metadatos, con el alcance indicado en [Estado y limitaciones](#estado-y-limitaciones).
+- **Observabilidad:** liveness/readiness, métricas HTTP y de pools, métricas del proceso y registro de solicitudes.
 - **Verificación local:** Jest, TypeScript, ESLint y compilación NestJS; drivers simulados en pruebas unitarias.
 
 El proyecto utiliza directamente los drivers `pg` y `oracledb` para las consultas de estos módulos. No implementa un servicio de autenticación ni una API REST de consultas por motor: las operaciones de base de datos son herramientas MCP.
@@ -57,10 +58,10 @@ src/
 ├── @types/express/
 ├── modules/
 │   ├── health/                 # Liveness y readiness
-│   ├── metrics/                # Métricas y middleware HTTP
+│   ├── metrics/                # Puertos, caso de uso, recolectores y HTTP
 │   ├── mcp/                    # Descubrimiento, servidor y transporte
 │   ├── postgresql/
-│   │   ├── domain/models/
+│   │   ├── domain/             # Modelos, políticas de esquemas y excepciones
 │   │   ├── application/ports/
 │   │   ├── application/use-cases/
 │   │   ├── infrastructure/adapters/
@@ -112,7 +113,7 @@ ORACLE_CLIENT_LIB_DIR=
 ORACLE_MAX_ROWS=100
 ```
 
-[`.env.example`](.env.example) sirve como referencia, pero selecciona Loki y conserva variables PostgreSQL antiguas que ya no se usan para crear las conexiones. Si lo copias, ajusta `LOG_MODE` y el resto de valores para tu entorno.
+[`.env.example`](.env.example) sirve como referencia y selecciona Loki. Si lo copias, ajusta `LOG_MODE` y el resto de valores para tu entorno. Los destinos, credenciales y opciones de pools se obtienen del JSON de conexiones, no de variables `POSTGRES_HOST` o similares.
 
 Para Loki, establece `LOG_MODE=loki` y una `LOKI_URL` HTTP(S) accesible. El estado de integración del logger global se describe en [Logging](#logging).
 
@@ -132,6 +133,8 @@ Con estas listas vacías, los catálogos de conexiones no tendrán entradas. Par
 **Importante:** `config/connections.example.json` contiene campos PostgreSQL que no coinciden con el servicio actual: utiliza `min`, `max`, `idleTimeoutMillis`, `connectionTimeoutMillis`, `statement_timeout` y `application_name`, tal como indica la documentación del módulo. No basta con copiar sin revisar ese ejemplo.
 
 `CONNECTIONS_FILE` se resuelve respecto del directorio de trabajo. El JSON no expande variables `${...}` ni se recarga automáticamente. La ruta predeterminada está ignorada por Git; mantén las credenciales fuera del control de versiones también si eliges otra ruta.
+
+Oracle utiliza `queueTimeout`, `queueMax` y `callTimeout` por conexión; el campo antiguo `queryTimeout` ya no se lee. Ambos motores admiten `allowedSchemas` opcional. Una lista ausente o vacía no añade restricciones de esquemas; las consultas libres no aplican esa lista actualmente.
 
 Al configurar conexiones reales, la aplicación crea y verifica sus pools durante el arranque. Los servicios de base de datos deben estar disponibles. Oracle usa modo `thin` por defecto; el modo `thick` requiere preparar las bibliotecas cliente, que no se instalan en el Dockerfile actual.
 
@@ -225,7 +228,7 @@ El transporte no mantiene sesiones persistentes de cliente. La identidad del ser
 
 ### Métricas
 
-[`MetricsService`](src/modules/metrics/metrics.service.ts) utiliza `@prometheus-io/client` y un registro propio. Recoge métricas predeterminadas del proceso y el middleware añade:
+[`MetricsService`](src/modules/metrics/infrastructure/services/metrics.service.ts) utiliza `@prometheus-io/client` y un registro propio. Recoge métricas predeterminadas del proceso y el middleware añade:
 
 | Métrica                               | Tipo                        |
 | ------------------------------------- | --------------------------- |
@@ -234,7 +237,11 @@ El transporte no mantiene sesiones persistentes de cliente. La identidad del ser
 
 El prefijo se deriva de `APP_NAME`. Las etiquetas son `environment`, `method`, `route` y `status_code`. Se utiliza el patrón de ruta o `unmatched`; las solicitudes abortadas se etiquetan con `aborted`. Cada solicitud se registra una sola vez y `GET /metrics` está excluido del middleware.
 
-No hay métricas propias por herramienta MCP, consulta SQL o pool. El repositorio no incluye un despliegue de Prometheus.
+Los adaptadores de métricas de Oracle y PostgreSQL publican gauges de conexiones abiertas, en uso, disponibles, mínimo y máximo del pool. PostgreSQL también publica solicitudes en espera. Las etiquetas `engine` y `connection_id` distinguen las series sin incluir credenciales ni destinos de conexión.
+
+Los recolectores implementan `MetricsCollectorPort` y se descubren mediante `@MetricCollector()` durante el arranque. Cada lectura sigue el flujo controlador → `GetMetricsUseCase` → `MetricsReaderPort` → adaptador Prometheus → `MetricsService`, que actualiza los recolectores antes de exportar el registro. La lectura de pools no ejecuta SQL ni comprueba la salud de la base.
+
+No hay métricas propias por herramienta MCP ni por consulta SQL. El repositorio no incluye un despliegue de Prometheus. Consulta [docs/metrics.md](docs/metrics.md) para nombres, etiquetas, buckets y limitaciones.
 
 ### Logging
 
@@ -243,7 +250,7 @@ No hay métricas propias por herramienta MCP, consulta SQL o pool. El repositori
 - **Log4js:** consola y archivos basados en `${LOG_DIR}/${APP_NAME}`, rotación por fecha, tamaño configurado de 2 MiB y 30 respaldos.
 - **Loki:** envío a `/loki/api/v1/push`, etiquetas de aplicación, entorno y nivel, y timeout de 5000 ms. No implementa cola, agrupación ni reintentos.
 
-**La conexión del provider al logger global de NestJS está comentada en `configureLogger()` de `main.ts`.** La existencia del provider no implica que todos los mensajes de `Logger` se envíen al destino configurado.
+`configureLogger()` en [`main.ts`](src/main.ts) obtiene `LOGGER_SERVICE` y lo instala mediante `app.useLogger(logger)`. El arranque utiliza `bufferLogs: true` hasta configurar el logger seleccionado.
 
 `LogRequestInterceptor` registra identificador, ruta, estado y duración. Puede serializar respuestas devueltas por controladores cuando `req.logData` está activo; salud desactiva ese contenido. En MCP el SDK escribe directamente en `Response`, por lo que esto no constituye una auditoría de los resultados de cada herramienta.
 
@@ -275,20 +282,22 @@ Los hooks de [`.husky`](.husky) ejecutan `pnpm test` antes del commit y Commitli
 
 Las pruebas usan Jest y `ts-jest`, con mocks para drivers y servicios externos. No requieren PostgreSQL, Oracle, Loki ni un servidor HTTP real. Cubren configuración, pools, validadores SQL, casos de uso, adaptadores, herramientas MCP, transporte, observabilidad, arranque y cierre.
 
-El [informe del 19 de diciembre de 2026](docs/mcp-unit-test-report.md) registra **49 suites y 462 casos**: **446 pruebas normales aprobadas y 16 regresiones de defectos conocidos con `it.failing`**, sin fallos inesperados.
+La última ejecución verificada, del 21 de diciembre de 2026, registró **59 suites y 554 casos**: **539 pruebas normales aprobadas y 15 regresiones de defectos conocidos con `it.failing`**, sin fallos inesperados ni casos omitidos. También cubre la composición del módulo de métricas y el aislamiento de los pools de ambos motores con el mismo ID.
 
-Jest cuenta una prueba `it.failing` como aprobada cuando falla la expectativa del comportamiento correcto. Esos 16 casos reproducen defectos pendientes, no funcionalidades resueltas. Las cifras corresponden a esa ejecución documentada y deben regenerarse tras cambios de código.
+Jest cuenta una prueba `it.failing` como aprobada cuando falla la expectativa del comportamiento correcto. Esos 15 casos reproducen defectos pendientes, no funcionalidades resueltas. Las cifras corresponden a aquella ejecución; no se volvieron a ejecutar pruebas para esta actualización documental y deben regenerarse tras cambios de código.
 
 | Métrica    | Resultado documentado | Umbral global |
 | ---------- | --------------------: | ------------: |
-| Statements |               99,80 % |          90 % |
-| Líneas     |               99,78 % |          90 % |
+| Statements |               99,83 % |          90 % |
+| Líneas     |               99,81 % |          90 % |
 | Funciones  |                 100 % |          90 % |
 | Ramas      |               97,93 % |          80 % |
 
 La configuración de [Jest](jest.config.ts) considera `src/**/*.ts` y excluye declaraciones `.d.ts` y enums `.enum.ts`. El informe HTML se genera en `coverage/lcov-report/index.html`. Las pruebas se excluyen de la compilación productiva mediante `tsconfig.build.json`.
 
-En la misma revisión, TypeScript y NestJS compilaron correctamente. ESLint de las pruebas modificadas pasó, pero el análisis global detectó 1.390 errores y una advertencia preexistentes, principalmente de formato. El informe también identifica cinco posibles dependencias sin uso. Estos resultados no equivalen a una aprobación de SonarQube ni a pruebas de integración con motores reales.
+En la misma revisión, TypeScript y NestJS compilaron correctamente. ESLint de las pruebas modificadas pasó, pero el análisis global detectó 1843 errores y una advertencia; 1819 errores correspondían a formato. Knip identificó como candidatos sin uso `jose`, `@eslint/eslintrc`, `@types/supertest`, `source-map-support` y `supertest`; requieren revisión antes de eliminarlos. Estos resultados no equivalen a una aprobación de SonarQube ni a pruebas de integración con motores reales.
+
+Los artefactos locales de esa ejecución se generaron en `coverage/unit-results.json`, `coverage/coverage-summary.json`, `coverage/lcov-report/index.html`, `coverage/lint-project.json` y `coverage/dependencies.json`. Pueden estar ignorados por Git; se regeneran mediante los comandos de verificación anteriores.
 
 ## Compilación y Docker
 
@@ -323,20 +332,21 @@ El proyecto no aplica guards de autenticación a MCP ni autorización por herram
 
 Los principales hallazgos de la revisión actual son:
 
-| Área           | Limitación                                                                                                                                      |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| PostgreSQL     | `ping()` y el método de ejecución usado por metadatos no liberan clientes: pueden agotar el pool y afectar su cierre.                           |
-| Oracle SQL     | El validador no comprueba la gramática completa ni aplica una lista de funciones permitidas.                                                    |
-| CTE y UNION    | Los validadores y adaptadores tienen contratos distintos; ambos motores rechazan CTE al ejecutar y PostgreSQL rechaza UNION de nivel superior.  |
-| Límites Oracle | El adaptador de consultas reemplaza timeout y máximo de filas por valores fijos.                                                                |
-| Configuración  | El JSON de conexiones se interpreta sin validación estructural; el ejemplo PostgreSQL conserva nombres de campos incompatibles con el servicio. |
-| Errores MCP    | `oracle_execute_query` publica `Error.message` sin saneamiento; no existe una política central de errores públicos para todas las herramientas. |
-| Esquemas       | No se aplica una lista de esquemas autorizados. Los filtros del catálogo no equivalen a autorización de consultas.                              |
-| Logging        | El logger seleccionado no está instalado como logger global de NestJS en el arranque actual.                                                    |
+| Área           | Limitación                                                                                                                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Oracle SQL     | El validador no comprueba la gramática completa ni aplica una lista de funciones permitidas.                                                                                               |
+| CTE y UNION    | Los validadores y adaptadores tienen contratos distintos; ambos motores rechazan CTE al ejecutar y PostgreSQL rechaza UNION de nivel superior.                                             |
+| Límites Oracle | El adaptador de consultas reemplaza timeout y máximo de filas por valores fijos.                                                                                                           |
+| Configuración  | El JSON de conexiones se interpreta sin validación estructural; el ejemplo PostgreSQL conserva nombres de campos incompatibles con el servicio.                                            |
+| Errores MCP    | `oracle_execute_query` publica `Error.message` sin saneamiento; no existe una política central de errores públicos para todas las herramientas.                                            |
+| Esquemas       | Ambos motores verifican `allowedSchemas` al listar tablas y describir columnas. Oracle filtra el listado de esquemas; PostgreSQL no lo filtra. Ninguno aplica la lista a consultas libres. |
+| Métricas       | No eliminan automáticamente series de pools retirados; un fallo de recolector interrumpe la exportación de esa lectura.                                                                    |
 
 Los catálogos omiten `user` y `password`, pero publican datos de infraestructura. Las consultas pueden devolver datos sensibles accesibles al usuario de la base. Las anotaciones MCP de solo lectura y la cobertura de pruebas no sustituyen los permisos efectivos ni garantizan ausencia de efectos laterales.
 
-Consulta los documentos de cada módulo para los detalles y el [informe de pruebas](docs/mcp-unit-test-report.md) para las regresiones reproducibles. Quedan pendientes pruebas de integración de tipos, permisos, timeouts reales, concurrencia, saturación de pools y clientes MCP.
+PostgreSQL libera los clientes del ping y las consultas de metadatos en `finally`; el logger seleccionado también está integrado con NestJS. Estas dos limitaciones de revisiones anteriores ya no están presentes.
+
+Consulta los documentos de cada módulo y las pruebas `it.failing` junto al código para las regresiones reproducibles. Quedan pendientes pruebas de integración de tipos, permisos, timeouts reales, concurrencia, saturación de pools y clientes MCP.
 
 ## Licencia
 

@@ -92,4 +92,25 @@ describe('OracleSqlValidatorAdapter', () => {
       validator.validate('SELECT app.mutate_data(1) FROM dual'),
     ).toThrow();
   });
+
+  it.each([
+    ['SELECT * FROM items FOR UPDATE', 'SQL keyword is not allowed: UPDATE'],
+    ['SELECT 1 FROM dual;', 'Multiple SQL statements are not allowed'],
+    [
+      'WITH t AS (DELETE FROM items) SELECT * FROM t',
+      'SQL keyword is not allowed: DELETE',
+    ],
+    [
+      "SELECT COUNT(UTL_HTTP.REQUEST('example')) FROM dual",
+      'Oracle system packages are not allowed',
+    ],
+    ['SELECT /*+ hint */ 1 FROM dual', 'SQL comments are not allowed'],
+  ])('rejects nested or terminal unsafe constructs: %s', (sql, message) => {
+    expect(() => validator.validate(sql)).toThrow(message);
+  });
+  it('allows forbidden words inside escaped string literals', () => {
+    expect(() =>
+      validator.validate("SELECT 'can''t UPDATE @db; DBMS_LOCK --' FROM dual"),
+    ).not.toThrow();
+  });
 });

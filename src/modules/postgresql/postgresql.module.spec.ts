@@ -1,3 +1,6 @@
+import { MetricsModule } from '@/modules/metrics/metrics.module';
+import { MetricsMiddleware } from '@/modules/metrics/infrastructure/middleware/metrics.middleware';
+import { MetricsService } from '@/modules/metrics/infrastructure/services/metrics.service';
 import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PostgreSQLModule } from './postgresql.module';
@@ -21,19 +24,25 @@ jest.mock('pg', () => ({ Pool: jest.fn() }));
 describe('PostgreSQLModule dependency wiring', () => {
   let module: TestingModule;
   beforeEach(async () => {
-    module = await Test.createTestingModule({ imports: [PostgreSQLModule] })
+    module = await Test.createTestingModule({
+      imports: [MetricsModule, PostgreSQLModule],
+    })
+      .overrideProvider(MetricsMiddleware)
+      .useValue({})
+      .overrideProvider(MetricsService)
+      .useValue({ setGauge: jest.fn(), registerCollector: jest.fn() })
       .overrideProvider(PostgreSQLConfig)
       .useValue({ connections: [], maxRows: 10, queryTimeout: 1000 })
       .overrideProvider(PostgreSQLService)
       .useValue({
-        getConnections: jest.fn(),
+        getConnectionsInfo: jest.fn(),
         executeQuery: jest.fn(),
         getConnection: jest.fn<Promise<unknown>, [string]>(),
       })
       .compile();
   });
   afterEach(async () => {
-    await module.close();
+    await module?.close();
     jest.restoreAllMocks();
   });
   it('wires metadata use cases to the metadata port', async () => {

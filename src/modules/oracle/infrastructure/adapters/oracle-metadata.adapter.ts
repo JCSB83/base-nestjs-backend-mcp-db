@@ -5,16 +5,27 @@ import type { OracleTable } from '../../domain/models/oracle-table.model';
 import type { OracleColumn } from '../../domain/models/oracle-column.model';
 import { OracleService } from '../database/oracle.service';
 import { OracleConnectionInfo } from '../../domain/models/oracle-connection-info.model';
+import { OracleSchemaAccessPolicy } from '../../domain/policies/oracle-schema-access.policy';
 
 @Injectable()
 export class OracleMetadataAdapter implements OracleMetadataPort {
     constructor(private readonly oracleService: OracleService) {}
 
     listConnections(): OracleConnectionInfo[] {
-        return this.oracleService.getConnections();
+        return this.oracleService.getConnectionsInfo();
+    }
+
+    private getSchemaAccessPolicy(connectionId: string): OracleSchemaAccessPolicy | undefined {
+        const connection = this.oracleService.getConnectionInfo(connectionId);
+        if (!connection.allowedSchemas || connection.allowedSchemas.length === 0) {
+            return undefined;
+        }
+        return new OracleSchemaAccessPolicy(connection.allowedSchemas);
     }
 
     async listSchemas(connectionId: string): Promise<OracleSchema[]> {
+        const policy = this.getSchemaAccessPolicy(connectionId);
+
         const rows = await this.oracleService.executeQuery<{
             SCHEMA_NAME: string;
         }>(connectionId, `
@@ -22,12 +33,19 @@ export class OracleMetadataAdapter implements OracleMetadataPort {
             FROM ALL_TABLES
             ORDER BY OWNER
         `);
-        return rows.map(row => ({
-            name: row.SCHEMA_NAME,
-        }));
+        if (policy) {
+            return rows.filter(row => policy.isAllowed(row.SCHEMA_NAME)).map(row => ({name: row.SCHEMA_NAME }));
+        }
+        return rows.map(row => ({ name: row.SCHEMA_NAME }));        
     }
 
     async listTables(connectionId: string, schema: string): Promise<OracleTable[]> {
+        const normalizedSchema = schema.trim().toUpperCase();
+        const policy = this.getSchemaAccessPolicy(connectionId);
+        if (policy) {
+            policy.assertAllowed(normalizedSchema);
+        }
+
         const rows = await this.oracleService.executeQuery<{
             TABLE_NAME: string;
         }>(
@@ -49,6 +67,12 @@ export class OracleMetadataAdapter implements OracleMetadataPort {
     }
 
     async describeTable(connectionId: string, schema: string, table: string): Promise<OracleColumn[]> {
+        const normalizedSchema = schema.trim().toUpperCase();
+        const policy = this.getSchemaAccessPolicy(connectionId);
+        if (policy) {
+            policy.assertAllowed(normalizedSchema);
+        }
+
         const rows = await this.oracleService.executeQuery<{
             COLUMN_NAME: string;
             DATA_TYPE: string;

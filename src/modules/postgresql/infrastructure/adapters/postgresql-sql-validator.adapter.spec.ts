@@ -78,4 +78,25 @@ describe('PostgresqlSqlValidatorAdapter', () => {
   it('accepts the maximum SQL length', () => {
     expect(() => validator.validate('SELECT 1'.padEnd(16384))).not.toThrow();
   });
+
+  it.each([
+    'SELECT * FROM items WHERE EXISTS (SELECT pg_sleep(1))',
+    'SELECT COUNT(pg_sleep(1)) FROM items',
+    'SELECT 1 UNION SELECT pg_sleep(1)',
+    'WITH t AS (SELECT pg_sleep(1)) SELECT * FROM t',
+    'SELECT 1 /* harmless */; DELETE FROM items',
+    'WITH t AS (UPDATE items SET id = 1 RETURNING *) SELECT * FROM t',
+  ])(
+    'rejects forbidden operations nested in read-only-looking SQL: %s',
+    (sql) => {
+      expect(() => validator.validate(sql)).toThrow();
+    },
+  );
+  it.each([
+    'SeLeCt COUNT(*) FROM items',
+    "SELECT ';--/*DELETE*/' AS value",
+    'SELECT /* SELECT 2; DELETE FROM items */ 1',
+  ])('preserves safe case and literal handling: %s', (sql) => {
+    expect(() => validator.validate(sql)).not.toThrow();
+  });
 });

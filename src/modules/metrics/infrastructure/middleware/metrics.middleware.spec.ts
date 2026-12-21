@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { AppConfig } from '@/app.config';
 import { MetricsMiddleware } from './metrics.middleware';
-import { MetricsService } from './metrics.service';
+import { MetricsService } from '../services/metrics.service';
 
 jest.mock('@/app.config', () => ({ AppConfig: class {} }));
 
@@ -38,7 +38,7 @@ describe('MetricsMiddleware', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  it('registra duración en segundos, ruta parametrizada y nombre sanitizado al terminar', () => {
+  it('records duration in seconds with the route template and sanitized application name', () => {
     middleware.use(req, res as unknown as Response, next);
     expect(next).toHaveBeenCalledTimes(1);
     expect(incrementCounter).not.toHaveBeenCalled();
@@ -62,7 +62,7 @@ describe('MetricsMiddleware', () => {
     );
   });
 
-  it('registra solicitudes abortadas y rutas no encontradas una sola vez', () => {
+  it('records aborted requests and unmatched routes only once', () => {
     req = { method: 'POST', baseUrl: '' } as Request;
     middleware.use(req, res as unknown as Response, next);
     res.emit('close');
@@ -80,14 +80,14 @@ describe('MetricsMiddleware', () => {
     );
   });
 
-  it('no duplica finish seguido de close aunque writableFinished siga falso', () => {
+  it('does not duplicate finish followed by close when writableFinished is false', () => {
     middleware.use(req, res as unknown as Response, next);
     res.emit('finish');
     res.emit('close');
     expect(incrementCounter).toHaveBeenCalledTimes(1);
   });
 
-  it('ignora close si la respuesta ya terminó', () => {
+  it('ignores close when the response already finished', () => {
     middleware.use(req, res as unknown as Response, next);
     res.writableFinished = true;
     res.emit('close');
@@ -95,7 +95,7 @@ describe('MetricsMiddleware', () => {
   });
 
   it.each(['counter', 'histogram'])(
-    'absorbe y registra errores de %s sin reintentar',
+    'logs %s errors without retrying or interrupting the request',
     (dependency) => {
       const error = new Error('metrics failed');
       (dependency === 'counter'

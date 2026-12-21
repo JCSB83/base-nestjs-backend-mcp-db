@@ -51,6 +51,7 @@ describe('bootstrap', () => {
     useGlobalInterceptors: jest.fn(),
     listen: jest.fn(),
     close: jest.fn(),
+    enableShutdownHooks: jest.fn(),
   };
   let signals: Map<string | symbol, () => void>;
   let savedExitCode: typeof process.exitCode;
@@ -152,6 +153,10 @@ describe('bootstrap', () => {
     ).resolves.toBeInstanceOf(Input);
     expect(app.useGlobalInterceptors).toHaveBeenCalledWith(interceptor);
     expect(app.listen).toHaveBeenCalledWith(3000, expect.any(Function));
+    expect(app.enableShutdownHooks).toHaveBeenCalledWith();
+    expect(app.enableShutdownHooks.mock.invocationCallOrder[0]).toBeLessThan(
+      app.listen.mock.invocationCallOrder[0],
+    );
     expect(jest.mocked(Logger).log).toHaveBeenCalledWith(
       'test-app running on port 3000',
     );
@@ -161,13 +166,10 @@ describe('bootstrap', () => {
     expect([...signals.keys()]).toEqual(['SIGTERM', 'SIGINT']);
   });
 
-  it.failing(
-    'installs the configured application logger [BOOT-01]',
-    async () => {
-      await start();
-      expect(app.useLogger).toHaveBeenCalledWith(logger);
-    },
-  );
+  it('installs the configured application logger', async () => {
+    await start();
+    expect(app.useLogger).toHaveBeenCalledWith(logger);
+  });
 
   it.each(['SIGTERM', 'SIGINT'])(
     'cierra una sola vez ante %s y señales repetidas',

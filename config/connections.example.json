@@ -31,7 +31,12 @@
             "poolMax": 5,
             "poolIncrement": 1,
             "poolTimeout": 60,
-            "queryTimeout": 30000
+            "queueTimeout": 10000,
+            "queueMax": 50,
+            "callTimeout": 30000,
+            "allowedSchemas": [
+                "SYSTEM"
+            ]
         }
     ]
 }

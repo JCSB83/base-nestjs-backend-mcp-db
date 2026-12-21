@@ -2,7 +2,7 @@
 
 El módulo permite consultar varias bases de datos PostgreSQL mediante herramientas MCP. Expone conexiones disponibles, esquemas, tablas, columnas y ejecución de consultas de lectura parametrizadas. Cada operación selecciona su base mediante `connectionId`.
 
-Esta documentación describe la implementación del repositorio al 19 de diciembre de 2026. Incluye sus [limitaciones conocidas](#errores-y-limitaciones-conocidas), especialmente la liberación de clientes y las diferencias entre los dos niveles de validación SQL.
+Esta documentación describe la implementación del repositorio al 21 de diciembre de 2026. Incluye sus [limitaciones conocidas](#errores-y-limitaciones-conocidas), especialmente el alcance de las políticas de esquemas y las diferencias entre los dos niveles de validación SQL.
 
 ## Arquitectura
 
@@ -34,6 +34,8 @@ flowchart LR
 
 `AppModule` importa el módulo. `AppConfigModule` combina el esquema PostgreSQL con los de la aplicación y Oracle. Las herramientas tienen el decorador `@McpTool()` y son descubiertas por `McpDiscoveryService`; `McpServerService` las registra en cada servidor MCP creado para atender solicitudes.
 
+El dominio también contiene `PostgreSQLSchemaAccessPolicy`, que comprueba los esquemas al listar tablas y describir columnas, y `PostgreSQLPoolMetrics`, que representa el estado de los pools. El módulo registra `PostgreSQLPoolMetricsCollectorAdapter`, que implementa `MetricsCollectorPort`, para integrarse con el módulo global de métricas.
+
 ## Configuración
 
 ### Variables de entorno
@@ -61,7 +63,7 @@ POSTGRES_MAX_ROWS=100
 POSTGRES_QUERY_TIMEOUT=30000
 ```
 
-Las variables antiguas `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DATABASE`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SSL`, `POSTGRES_POOL_MIN`, `POSTGRES_POOL_MAX`, `POSTGRES_IDLE_TIMEOUT`, `POSTGRES_CONNECTION_TIMEOUT` y `POSTGRES_ALLOWED_SCHEMAS` no son leídas por la configuración PostgreSQL actual. Aunque todavía aparezcan en `.env.example`, los datos de conexión se obtienen del JSON.
+Las variables antiguas `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DATABASE`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SSL`, `POSTGRES_POOL_MIN`, `POSTGRES_POOL_MAX`, `POSTGRES_IDLE_TIMEOUT`, `POSTGRES_CONNECTION_TIMEOUT` y `POSTGRES_ALLOWED_SCHEMAS` no son leídas por la configuración PostgreSQL actual. Los datos de conexión y los esquemas permitidos se obtienen del JSON.
 
 ### Archivo de conexiones
 
@@ -86,7 +88,8 @@ Ejemplo con dos conexiones PostgreSQL y ninguna Oracle:
       "idleTimeoutMillis": 30000,
       "connectionTimeoutMillis": 5000,
       "statement_timeout": 30000,
-      "application_name": "mcp-reporting"
+      "application_name": "mcp-reporting",
+      "allowedSchemas": ["public"]
     },
     {
       "id": "pg-analytics",
@@ -102,7 +105,8 @@ Ejemplo con dos conexiones PostgreSQL y ninguna Oracle:
       "idleTimeoutMillis": 30000,
       "connectionTimeoutMillis": 5000,
       "statement_timeout": 15000,
-      "application_name": "mcp-analytics"
+      "application_name": "mcp-analytics",
+      "allowedSchemas": ["analytics", "reporting"]
     }
   ],
   "oracle": []
@@ -111,20 +115,21 @@ Ejemplo con dos conexiones PostgreSQL y ninguna Oracle:
 
 Las contraseñas son marcadores que deben reemplazarse. El cargador usa `JSON.parse`: no expande expresiones como `${VARIABLE}`. La ruta predeterminada `config/connections.json` está ignorada por Git; una ruta alternativa no queda automáticamente cubierta por esa regla.
 
-| Campo                      | Uso efectivo                                                                                                                       |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                       | Clave del pool y valor de `connectionId`. Debe ser único dentro de PostgreSQL; distingue mayúsculas y minúsculas.                  |
-| `description`              | Descripción publicada en el catálogo.                                                                                              |
-| `host`, `port`, `database` | Destino de la conexión. También se publican en el catálogo.                                                                        |
-| `user`, `password`         | Credenciales entregadas al driver; se omiten del catálogo público.                                                                 |
-| `ssl`                      | Booleano según el contrato `PostgreSQLConnection`; se entrega al driver sin transformación adicional.                              |
-| `min`, `max`               | Opciones del pool entregadas a `new Pool()`.                                                                                       |
-| `idleTimeoutMillis`        | Timeout de inactividad del pool, en milisegundos.                                                                                  |
-| `connectionTimeoutMillis`  | Timeout de conexión configurado en el driver, en milisegundos.                                                                     |
-| `statement_timeout`        | Timeout de sentencias de la conexión, en milisegundos; el adaptador de consultas lo reemplaza localmente dentro de su transacción. |
-| `application_name`         | Nombre de aplicación entregado al driver.                                                                                          |
+| Campo                      | Uso efectivo                                                                                                                                            |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                       | Clave del pool y valor de `connectionId`. Debe ser único dentro de PostgreSQL; distingue mayúsculas y minúsculas.                                       |
+| `description`              | Descripción publicada en el catálogo.                                                                                                                   |
+| `host`, `port`, `database` | Destino de la conexión. También se publican en el catálogo.                                                                                             |
+| `user`, `password`         | Credenciales entregadas al driver; se omiten del catálogo público.                                                                                      |
+| `ssl`                      | Booleano según el contrato `PostgreSQLConnection`; se entrega al driver sin transformación adicional.                                                   |
+| `min`, `max`               | Opciones del pool entregadas a `new Pool()`.                                                                                                            |
+| `idleTimeoutMillis`        | Timeout de inactividad del pool, en milisegundos.                                                                                                       |
+| `connectionTimeoutMillis`  | Timeout de conexión configurado en el driver, en milisegundos.                                                                                          |
+| `statement_timeout`        | Timeout de sentencias de la conexión, en milisegundos; el adaptador de consultas lo reemplaza localmente dentro de su transacción.                      |
+| `application_name`         | Nombre de aplicación entregado al driver.                                                                                                               |
+| `allowedSchemas`           | Array opcional de esquemas permitidos al listar tablas y describir columnas. Ausente o vacío no añade restricciones. También se publica en el catálogo. |
 
-Los campos anteriores están declarados en TypeScript, pero el JSON no tiene validación estructural en tiempo de ejecución. El módulo no define valores predeterminados propios para campos omitidos dentro de cada conexión. Ambas secciones del documento deben ser arrays, aunque estén vacíos. Los registros de pools Oracle y PostgreSQL son independientes.
+Los campos anteriores están declarados en TypeScript, pero el JSON no tiene validación estructural en tiempo de ejecución. El módulo no define valores predeterminados propios para campos omitidos dentro de cada conexión. Ambas secciones del documento deben ser arrays, aunque estén vacíos. Los registros de pools Oracle y PostgreSQL son independientes: un mismo ID puede existir en ambos motores y se resuelve mediante la herramienta del motor correspondiente.
 
 ### Diferencias con el archivo de ejemplo existente
 
@@ -138,9 +143,8 @@ Los campos anteriores están declarados en TypeScript, pero el JSON no tiene val
 | `connectionTimeout`         | `connectionTimeoutMillis`                                                                     |
 | `queryTimeout`              | `statement_timeout` para la conexión; `POSTGRES_QUERY_TIMEOUT` para el adaptador de consultas |
 | `maxRows`                   | No se lee por conexión; se utiliza `POSTGRES_MAX_ROWS`                                        |
-| `allowedSchemas`            | No se aplica actualmente                                                                      |
 
-El módulo no convierte esos nombres automáticamente. Para preparar el JSON, utiliza los campos del ejemplo de esta documentación. El archivo de ejemplo existente no se modificó como parte de este documento.
+El módulo no convierte esos nombres automáticamente. `allowedSchemas`, presente en el archivo de ejemplo, sí se reconoce, con el alcance descrito en la sección de metadatos. Para preparar el JSON, utiliza los campos del ejemplo de esta documentación. El archivo de ejemplo existente no se modificó como parte de este documento.
 
 Con las dependencias instaladas y la configuración preparada:
 
@@ -156,14 +160,14 @@ El arranque intenta verificar todas las conexiones declaradas. No existe selecci
 
 1. `onModuleInit()` recorre las conexiones y rechaza IDs duplicados.
 2. Crea cada `Pool`, registra un listener para errores y lo almacena por ID.
-3. Ejecuta `ping(connectionId)`, que adquiere un cliente y envía `SELECT 1`.
+3. Ejecuta `ping(connectionId)`, que delega `SELECT 1` en `executeQuery()` y libera el cliente al terminar.
 4. Ante un fallo de inicialización, intenta cerrar los pools registrados y propaga el error.
-5. `getPool(connectionId)` resuelve el pool; `getConnection(connectionId)` llama a `pool.connect()`.
+5. El método privado `getPool(connectionId)` resuelve el pool; `getConnection(connectionId)` llama a `pool.connect()`.
 6. `onModuleDestroy()` invoca `pool.end()` para cada pool, elimina del mapa los cerrados y registra errores antes de continuar.
 
-Un ID desconocido produce `PostgreSQL connection not found: <id>`. `getConnections()` construye el catálogo desde la configuración; no comprueba salud en vivo.
+Un ID desconocido produce `PostgreSQL connection not found: <id>`. `getConnectionInfo(connectionId)` recupera la información pública de una conexión y también rechaza IDs desconocidos; `getConnectionsInfo()` devuelve el catálogo completo. Ambos consultan la configuración, sin comprobar salud en vivo, y proyectan únicamente `id`, `description`, `host`, `port`, `database` y `allowedSchemas`.
 
-**Limitación actual:** `ping()` y `PostgreSQLService.executeQuery()` no liberan el cliente adquirido, ni al completar ni al fallar. Esto afecta al arranque y a las consultas de metadatos, puede agotar el pool y puede impedir que su cierre termine mientras queden clientes prestados. El adaptador de consultas públicas sí realiza la liberación, como se explica a continuación.
+`PostgreSQLService.executeQuery()` libera el cliente en `finally`, tanto si la consulta termina correctamente como si falla. Esto también cubre el ping de arranque y las consultas de metadatos. La fuga de clientes documentada en la revisión anterior ya no está presente en esta implementación. Quien invoque directamente `getConnection()` debe liberar el cliente adquirido; el adaptador de consultas públicas lo hace como se explica a continuación.
 
 ## Ejecución de consultas y límites
 
@@ -198,13 +202,13 @@ El timeout de sentencias no es un temporizador global de la solicitud MCP. El m�
 
 Las herramientas se exponen por el transporte compartido `POST /mcp`. El controlador crea un servidor por solicitud, habilita respuestas JSON y no genera IDs de sesión. `GET /mcp` y `DELETE /mcp` responden `405`, con `Allow: POST`.
 
-| Herramienta                   | Argumentos                           | Resultado serializado                                 |
-| ----------------------------- | ------------------------------------ | ----------------------------------------------------- |
-| `postgresql_list_connections` | `{}`                                 | Array de `{ id, description, host, port, database }`. |
-| `postgresql_list_schemas`     | `connectionId`                       | Array de `{ name, owner }`.                           |
-| `postgresql_list_tables`      | `connectionId`, `schema`             | Array de `{ schema, name, type }`.                    |
-| `postgresql_describe_table`   | `connectionId`, `schema`, `table`    | Array de definiciones de columnas.                    |
-| `postgresql_execute_query`    | `connectionId`, `sql`, `parameters?` | Objeto `{ rowCount, rows }`.                          |
+| Herramienta                   | Argumentos                           | Resultado serializado                                                  |
+| ----------------------------- | ------------------------------------ | ---------------------------------------------------------------------- |
+| `postgresql_list_connections` | `{}`                                 | Array de `{ id, description, host, port, database, allowedSchemas? }`. |
+| `postgresql_list_schemas`     | `connectionId`                       | Array de `{ name, owner }`.                                            |
+| `postgresql_list_tables`      | `connectionId`, `schema`             | Array de `{ schema, name, type }`.                                     |
+| `postgresql_describe_table`   | `connectionId`, `schema`, `table`    | Array de definiciones de columnas.                                     |
+| `postgresql_execute_query`    | `connectionId`, `sql`, `parameters?` | Objeto `{ rowCount, rows }`.                                           |
 
 Los identificadores y el SQL se validan mediante `z.string().trim().min(1)`. `parameters` es un array opcional de `string`, `number`, `boolean` o `null`. La herramienta pública no admite objetos o arrays anidados como valores de parámetros.
 
@@ -298,6 +302,16 @@ Las herramientas devuelven `JSON.stringify(..., null, 2)` dentro de `content` de
 
 Los nombres se pasan como valores de filtros sin interpolación SQL. El adaptador no cambia mayúsculas y minúsculas, por lo que deben coincidir con los nombres del catálogo. La visibilidad depende de los permisos del usuario conectado.
 
+### Esquemas permitidos por conexión
+
+[`PostgreSQLSchemaAccessPolicy`](../src/modules/postgresql/domain/policies/postgresql-schema-access.policy.ts) compara los nombres sin distinguir mayúsculas y minúsculas. Si `allowedSchemas` contiene elementos, `listTables` y `describeTable` comprueban el esquema antes de ejecutar SQL. Un esquema no permitido produce `PostgreSQLSchemaNotAllowedException` con el mensaje `PostgreSQL schema is not allowed: <schema>`.
+
+La política se obtiene de la conexión solicitada. Si la lista está ausente o es `[]`, el adaptador no aplica esta restricción. Los nombres configurados se convierten a mayúsculas, pero no se recortan: escríbelos sin espacios exteriores. El esquema solicitado se recorta y convierte a mayúsculas para comprobar la política; los filtros SQL conservan el valor original recibido por el adaptador. Las herramientas recortan los argumentos mediante Zod.
+
+**Limitaciones actuales:** `listSchemas` construye la política pero no la aplica al resultado; puede devolver esquemas ajenos a `allowedSchemas`. La ruta `postgresql_execute_query` tampoco comprueba esta lista. Además, la comparación de la política no distingue nombres de esquemas que solo difieren en mayúsculas, aunque el catálogo PostgreSQL pueda distinguirlos. Esta política no sustituye los permisos de la base de datos.
+
+### Definición de columnas
+
 Ejemplo de columna:
 
 ```json
@@ -341,31 +355,54 @@ Una llamada puede estar sin calificar o calificada con `pg_catalog`; otros esque
 
 El parser admite comentarios y normaliza identificadores SQL no entrecomillados según su gramática. Un punto y coma final puede aceptarse; no se permiten varias sentencias. La aceptación por el validador no garantiza que toda sintaxis válida de PostgreSQL esté soportada por el parser ni que la consulta envuelta sea ejecutable.
 
-Existe un segundo análisis en `PostgreSQLQueryAdapter`: exige que la raíz sea únicamente `select`. Por ello, las CTE y los `UNION` de nivel superior aceptados por el primer validador son rechazados al ejecutar. No se aplica una lista de esquemas de tablas permitidos.
+Existe un segundo análisis en `PostgreSQLQueryAdapter`: exige que la raíz sea únicamente `select`. Por ello, las CTE y los `UNION` de nivel superior aceptados por el primer validador son rechazados al ejecutar. En esta ruta no se comprueba `allowedSchemas` para las tablas consultadas.
+
+## Métricas de pools
+
+[`PostgreSQLPoolMetricsCollectorAdapter`](../src/modules/postgresql/infrastructure/adapters/postgresql-pool-metrics-collector.adapter.ts) implementa [`MetricsCollectorPort`](../src/modules/metrics/application/ports/metrics-collector.port.ts) y utiliza `@MetricCollector()` para que `MetricsDiscoveryService` lo registre durante el arranque.
+
+La lectura sigue el flujo `GET /metrics` → `MetricsController` → `GetMetricsUseCase` → `MetricsReaderPort` → `PrometheusMetricsReaderAdapter` → `MetricsService`. Este último invoca los recolectores antes de exportar el registro. El adaptador lector devuelve el contenido y su tipo MIME; el controlador los escribe en la respuesta HTTP. No existe un temporizador propio que ejecute periódicamente este recolector.
+
+El recolector lee `PostgreSQLService.getPoolMetrics()` sin adquirir clientes ni ejecutar SQL. Publica gauges con las etiquetas `engine="postgresql"` y `connection_id="<id>"`:
+
+| Métrica                       | Valor                                                   |
+| ----------------------------- | ------------------------------------------------------- |
+| `db_pool_connections_open`    | `pool.totalCount`: clientes abiertos.                   |
+| `db_pool_connections_in_use`  | `pool.totalCount - pool.idleCount`: clientes en uso.    |
+| `db_pool_connections_idle`    | `pool.idleCount`: clientes disponibles.                 |
+| `db_pool_connections_waiting` | `pool.waitingCount`: solicitudes esperando un cliente.  |
+| `db_pool_connections_min`     | `pool.options.min`, con respaldo de 0 si está ausente.  |
+| `db_pool_connections_max`     | `pool.options.max`, con respaldo de 10 si está ausente. |
+
+Las etiquetas no incluyen credenciales, host ni nombre de base de datos. Estas métricas describen el estado local del pool; no verifican la salud del servidor PostgreSQL.
 
 ## Errores y limitaciones conocidas
 
 Las herramientas PostgreSQL no capturan localmente los errores para convertirlos en una respuesta propia con `isError`; los propagan al SDK MCP. El controlador HTTP tiene un manejo adicional de fallos de transporte con el mensaje público `Internal server error`. Esto no garantiza que todos los errores de herramientas reciban ese mismo saneamiento.
 
-| Situación                          | Comportamiento actual                                                                                    |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| ID desconocido                     | `PostgreSQL connection not found: <id>`.                                                                 |
-| ID duplicado al iniciar            | `Duplicate PostgreSQL connection: <id>` e intento de cierre de pools ya registrados.                     |
-| Archivo ausente o JSON inválido    | Error de lectura o parseo al construir la configuración.                                                 |
-| Documento de conexiones incompleto | Sin validación estructural al cargar; puede fallar posteriormente o delegar opciones ausentes al driver. |
-| SQL vacío, inválido o múltiple     | Rechazo previo al acceso a la conexión en el flujo del caso de uso.                                      |
-| CTE o `UNION` de nivel superior    | Inconsistencia entre la validación inicial y el adaptador de ejecución.                                  |
-| Error de consulta pública          | Intento de rollback y liberación del cliente; se descarta si falla también el rollback.                  |
-| Ping o consulta de metadatos       | No se libera el cliente: riesgo de agotamiento del pool y bloqueo del cierre.                            |
-| Campos antiguos del ejemplo JSON   | Se ignoran si no coinciden con los nombres que lee el servicio.                                          |
+| Situación                                                  | Comportamiento actual                                                                                    |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| ID desconocido                                             | `PostgreSQL connection not found: <id>`.                                                                 |
+| ID duplicado al iniciar                                    | `Duplicate PostgreSQL connection: <id>` e intento de cierre de pools ya registrados.                     |
+| Archivo ausente o JSON inválido                            | Error de lectura o parseo al construir la configuración.                                                 |
+| Documento de conexiones incompleto                         | Sin validación estructural al cargar; puede fallar posteriormente o delegar opciones ausentes al driver. |
+| SQL vacío, inválido o múltiple                             | Rechazo previo al acceso a la conexión en el flujo del caso de uso.                                      |
+| CTE o `UNION` de nivel superior                            | Inconsistencia entre la validación inicial y el adaptador de ejecución.                                  |
+| Error de consulta pública                                  | Intento de rollback y liberación del cliente; se descarta si falla también el rollback.                  |
+| Ping o consulta de metadatos                               | El cliente se libera en `finally`, también cuando falla la consulta.                                     |
+| Esquema no permitido al listar tablas o describir columnas | Rechazo previo al SQL mediante `PostgreSQLSchemaNotAllowedException`.                                    |
+| Listado de esquemas o consultas libres                     | No se aplica `allowedSchemas`.                                                                           |
+| Campos antiguos del ejemplo JSON                           | Se ignoran si no coinciden con los nombres que lee el servicio.                                          |
 
-El catálogo público elimina `user` y `password`, pero sí publica destinos y nombres de bases. No existe autorización por `connectionId` ni lista de esquemas permitidos; ocultar esquemas en el listado no impide consultarlos por SQL. El controlador MCP tampoco declara guards de autenticación. El acceso al endpoint y los permisos de los usuarios PostgreSQL deben limitarse al uso autorizado.
+El catálogo público elimina `user` y `password`, pero publica destinos, nombres de bases y `allowedSchemas` si está definido. No existe autorización por identidad del cliente sobre `connectionId`; la política de esquemas tiene el alcance limitado descrito anteriormente. El controlador MCP tampoco declara guards de autenticación. El acceso al endpoint y los permisos de los usuarios PostgreSQL deben limitarse al uso autorizado.
 
-La transacción de solo lectura, la inspección del AST y la lista de funciones son controles complementarios; no constituyen una garantía absoluta frente a cualquier extensión o efecto lateral de una función. Los defectos reproducidos se detallan en el [informe de pruebas unitarias](mcp-unit-test-report.md). No se corrigió código productivo como parte de esta documentación.
+La transacción de solo lectura, la inspección del AST y la lista de funciones son controles complementarios; no constituyen una garantía absoluta frente a cualquier extensión o efecto lateral de una función. Las limitaciones anteriores describen el código actual. No se corrigió código productivo como parte de esta documentación.
 
 ## Pruebas y mantenimiento
 
-Las pruebas están en `src/modules/postgresql/**/*.spec.ts`, junto al código. Cubren configuración, registro de pools, ejecución y rollback, metadatos, validación SQL, casos de uso, composición de módulos, herramientas y eliminación de credenciales del catálogo. Simulan el driver y no se conectan a PostgreSQL.
+Las pruebas están en `src/modules/postgresql/**/*.spec.ts`, junto al código. Cubren configuración, registro de pools, liberación de clientes, ejecución y rollback, metadatos, políticas de esquemas, métricas, validación SQL, casos de uso, composición de módulos, herramientas y eliminación de credenciales del catálogo. Simulan el driver y no se conectan a PostgreSQL.
+
+La prueba de aislamiento entre motores verifica que el mismo `connectionId` utilice pools independientes, mantenga separados los resultados y permita cerrar PostgreSQL sin cerrar Oracle. Las pruebas del recolector comprueban las seis métricas, sus etiquetas públicas, la actualización en cada lectura y la propagación de errores. Los resultados de la última ejecución y los defectos pendientes están en el [informe de pruebas del 21 de diciembre de 2026](unit-test-review-2026-12-21.md).
 
 Desde la raíz del proyecto:
 
