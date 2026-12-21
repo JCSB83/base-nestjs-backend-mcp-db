@@ -28,7 +28,7 @@ describe('McpServerService', () => {
 
     expect(discoverTools).toHaveBeenCalledTimes(1);
     expect(McpServer).toHaveBeenCalledWith({
-      name: 'mcp-postgresql',
+      name: 'base-nestjs-backend-mcp-db',
       version: '1.0.0',
     });
     expect(serverA).not.toBe(serverB);
