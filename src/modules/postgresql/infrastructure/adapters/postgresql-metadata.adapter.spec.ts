@@ -11,17 +11,21 @@ describe('PostgreSQLMetadataAdapter', () => {
       Promise<Record<string, unknown>[]>,
       [string, string, unknown?]
     >(),
-    getConnections: jest.fn(),
+    getConnectionsInfo: jest.fn(),
+    getConnectionInfo: jest.fn(),
   };
   const adapter = new PostgreSQLMetadataAdapter(
     service as unknown as PostgreSQLService,
   );
-  beforeEach(() => jest.resetAllMocks());
+  beforeEach(() => {
+    jest.resetAllMocks();
+    service.getConnectionInfo.mockReturnValue({ id: 'reporting' });
+  });
   it('returns the public connection catalogue', () => {
     const connections = [{ id: 'reporting', description: 'Reporting' }];
-    service.getConnections.mockReturnValue(connections);
+    service.getConnectionsInfo.mockReturnValue(connections);
     expect(adapter.listConnections()).toBe(connections);
-    expect(service.getConnections).toHaveBeenCalledWith();
+    expect(service.getConnectionsInfo).toHaveBeenCalledWith();
   });
   it('lists schemas using the selected connection', async () => {
     service.executeQuery.mockResolvedValue([{ name: 'app', owner: 'owner' }]);
@@ -78,6 +82,59 @@ describe('PostgreSQLMetadataAdapter', () => {
       await expect(adapter[method]('reporting', 'app', 'items')).rejects.toBe(
         error,
       );
+    },
+  );
+
+  it.each([undefined, []])(
+    'allows metadata without a configured schema restriction: %j',
+    async (allowedSchemas) => {
+      service.getConnectionInfo.mockReturnValue({ allowedSchemas });
+      service.executeQuery.mockResolvedValue([]);
+      await expect(adapter.listTables('reporting', 'app')).resolves.toEqual([]);
+      expect(service.getConnectionInfo).toHaveBeenCalledWith('reporting');
+      expect(service.executeQuery).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each(['listTables', 'describeTable'] as const)(
+    'rejects denied schemas before querying in %s',
+    async (method) => {
+      service.getConnectionInfo.mockReturnValue({ allowedSchemas: ['APP'] });
+      await expect(
+        adapter[method]('reporting', 'PRIVATE', 'items'),
+      ).rejects.toThrow('PostgreSQL schema is not allowed: PRIVATE');
+      expect(service.executeQuery).not.toHaveBeenCalled();
+    },
+  );
+  it.each(['listTables', 'describeTable'] as const)(
+    'accepts case-insensitive allowed schemas in %s',
+    async (method) => {
+      service.getConnectionInfo.mockReturnValue({ allowedSchemas: ['aPp'] });
+      service.executeQuery.mockResolvedValue([]);
+      await expect(
+        adapter[method]('reporting', 'app', 'items'),
+      ).resolves.toEqual([]);
+      expect(service.executeQuery).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('propagates registry errors before executing metadata SQL', async () => {
+    const error = new Error('connection not found');
+    service.getConnectionInfo.mockImplementation(() => {
+      throw error;
+    });
+    await expect(adapter.listSchemas('missing')).rejects.toBe(error);
+    expect(service.executeQuery).not.toHaveBeenCalled();
+  });
+  it.failing(
+    'filters listed schemas against the connection allowlist [SCHEMA-01]',
+    async () => {
+      service.getConnectionInfo.mockReturnValue({ allowedSchemas: ['APP'] });
+      service.executeQuery.mockResolvedValue([
+        { name: 'app', owner: 'owner' },
+        { name: 'private', owner: 'owner' },
+      ]);
+      await expect(adapter.listSchemas('reporting')).resolves.toEqual([
+        { name: 'app', owner: 'owner' },
+      ]);
     },
   );
 });

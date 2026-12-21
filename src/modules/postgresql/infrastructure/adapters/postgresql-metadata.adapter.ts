@@ -5,16 +5,26 @@ import type { PostgreSQLTable } from '../../domain/models/postgresql-table.model
 import type { PostgreSQLColumn } from '../../domain/models/postgresql-column.model';
 import { PostgreSQLService } from '../database/postgresql.service';
 import { PostgreSQLConnectionInfo } from '../../domain/models/postgresql-connection-info.model';
+import { PostgreSQLSchemaAccessPolicy } from '../../domain/policies/postgresql-schema-access.policy';
 
 @Injectable()
 export class PostgreSQLMetadataAdapter implements PostgreSQLMetadataPort {
     constructor(private readonly postgresqlService: PostgreSQLService) {}
 
     listConnections(): PostgreSQLConnectionInfo[] {
-        return this.postgresqlService.getConnections();
+        return this.postgresqlService.getConnectionsInfo();
+    }
+
+    private getSchemaAccessPolicy(connectionId: string): PostgreSQLSchemaAccessPolicy | undefined {
+        const connection = this.postgresqlService.getConnectionInfo(connectionId);
+        if (!connection.allowedSchemas || connection.allowedSchemas.length === 0) {
+            return undefined;
+        }
+        return new PostgreSQLSchemaAccessPolicy(connection.allowedSchemas);
     }
 
     async listSchemas(connectionId: string): Promise<PostgreSQLSchema[]> {
+        const policy = this.getSchemaAccessPolicy(connectionId);
         const sql = `
             SELECT
                 schema_name AS "name",
@@ -33,6 +43,12 @@ export class PostgreSQLMetadataAdapter implements PostgreSQLMetadataPort {
     }
 
     async listTables(connectionId: string, schema: string): Promise<PostgreSQLTable[]> {
+        const normalizedSchema = schema.trim().toUpperCase();
+        const policy = this.getSchemaAccessPolicy(connectionId);
+        if (policy) {
+            policy.assertAllowed(normalizedSchema);
+        }
+
         const sql = `
             SELECT
                 table_schema AS "schema",
@@ -47,6 +63,12 @@ export class PostgreSQLMetadataAdapter implements PostgreSQLMetadataPort {
     }
 
     async describeTable(connectionId: string, schema: string, table: string): Promise<PostgreSQLColumn[]> {
+        const normalizedSchema = schema.trim().toUpperCase();
+        const policy = this.getSchemaAccessPolicy(connectionId);
+        if (policy) {
+            policy.assertAllowed(normalizedSchema);
+        }
+                
         const sql = `
             SELECT
                 column_name AS "name",

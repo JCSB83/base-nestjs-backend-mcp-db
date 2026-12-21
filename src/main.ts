@@ -19,8 +19,8 @@ function configureSwagger(app: INestApplication<any>, appConfig: AppConfig) {
 }
 
 function configureLogger(app: INestApplication<any>) {
-  //const logger = app.get<LoggerService>(LOGGER_SERVICE);
-  //app.useLogger(logger);
+  const logger = app.get<LoggerService>(LOGGER_SERVICE);
+  app.useLogger(logger);
 }
 
 function configureGlobalPipes(app: INestApplication<any>) {
@@ -65,7 +65,8 @@ async function bootstrap() {
     configureGlobalPipes(app);
     configureInterceptors(app);
     configureShutdown(app);
-
+    app.enableShutdownHooks();
+    
     await app.listen(appConfig.port, () => {
       Logger.log(`${appConfig.appName} running on port ${appConfig.port}`);
     });

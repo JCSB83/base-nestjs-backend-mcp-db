@@ -2,7 +2,7 @@
 
 El módulo permite consultar varias bases de datos Oracle mediante herramientas MCP. Expone el catálogo de conexiones, esquemas, tablas, columnas y la ejecución de consultas orientadas a lectura. Cada operación selecciona su base de datos mediante `connectionId`.
 
-Esta documentación describe la implementación del repositorio al 19 de diciembre de 2026. Las restricciones y diferencias entre configuración y ejecución se detallan en [Limitaciones conocidas](#limitaciones-conocidas).
+Esta documentación describe la implementación del repositorio al 21 de diciembre de 2026. Las restricciones y diferencias entre configuración y ejecución se detallan en [Errores y limitaciones conocidas](#errores-y-limitaciones-conocidas).
 
 ## Arquitectura
 
@@ -33,6 +33,8 @@ flowchart LR
 [`OracleModule`](../src/modules/oracle/oracle.module.ts) enlaza cada puerto con su adaptador y crea los casos de uso mediante factories. Exporta las cinco herramientas MCP. `AppModule` importa el módulo y `AppConfigModule` incorpora su esquema Joi a la validación global.
 
 Las herramientas utilizan `@McpTool()`. `McpDiscoveryService` las descubre durante el arranque de MCP y `McpServerService` las registra en cada servidor creado para atender solicitudes.
+
+El dominio también contiene `OracleSchemaAccessPolicy`, que controla los esquemas accesibles en las operaciones de metadatos, y `OraclePoolMetrics`, que representa el estado de los pools. `OracleModule` registra `OraclePoolMetricsCollectorAdapter`, que implementa `MetricsCollectorPort`, como proveedor para integrarse con el módulo global de métricas.
 
 ## Configuración
 
@@ -83,7 +85,10 @@ Ejemplo con dos conexiones Oracle y sin conexiones PostgreSQL:
       "poolMax": 5,
       "poolIncrement": 1,
       "poolTimeout": 60,
-      "queryTimeout": 30000
+      "queueTimeout": 10000,
+      "queueMax": 100,
+      "callTimeout": 30000,
+      "allowedSchemas": ["APP"]
     },
     {
       "id": "oracle-analytics",
@@ -95,7 +100,10 @@ Ejemplo con dos conexiones Oracle y sin conexiones PostgreSQL:
       "poolMax": 3,
       "poolIncrement": 1,
       "poolTimeout": 60,
-      "queryTimeout": 15000
+      "queueTimeout": 5000,
+      "queueMax": 50,
+      "callTimeout": 15000,
+      "allowedSchemas": ["ANALYTICS", "REPORTING"]
     }
   ]
 }
@@ -103,17 +111,22 @@ Ejemplo con dos conexiones Oracle y sin conexiones PostgreSQL:
 
 Las contraseñas del ejemplo son marcadores que deben reemplazarse. El cargador usa `JSON.parse` y no expande expresiones como `${VARIABLE}` dentro del archivo. La ruta predeterminada `config/connections.json` está ignorada por Git; una ruta alternativa no queda automáticamente protegida por esa regla.
 
-| Campo                                 | Uso                                                                                                                                 |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                                  | Clave del pool y valor de `connectionId`. Debe ser único dentro del conjunto Oracle. La búsqueda distingue mayúsculas y minúsculas. |
-| `description`                         | Descripción publicada en el catálogo de conexiones.                                                                                 |
-| `user`, `password`                    | Credenciales entregadas al driver; no se incluyen en el catálogo público.                                                           |
-| `connectString`                       | Cadena de conexión del driver. También se publica en el catálogo; no debe contener secretos.                                        |
-| `poolMin`, `poolMax`, `poolIncrement` | Opciones de tamaño y crecimiento entregadas a `oracledb.createPool`.                                                                |
-| `poolTimeout`                         | Opción de inactividad del pool entregada al driver.                                                                                 |
-| `queryTimeout`                        | Valor en milisegundos asignado a `connection.callTimeout` al adquirir una conexión.                                                 |
+| Campo                                 | Uso                                                                                                                                                              |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                                  | Clave del pool y valor de `connectionId`. Debe ser único dentro del conjunto Oracle. La búsqueda distingue mayúsculas y minúsculas.                              |
+| `description`                         | Descripción publicada en el catálogo de conexiones.                                                                                                              |
+| `user`, `password`                    | Credenciales entregadas al driver; no se incluyen en el catálogo público.                                                                                        |
+| `connectString`                       | Cadena de conexión del driver. También se publica en el catálogo; no debe contener secretos.                                                                     |
+| `poolMin`, `poolMax`, `poolIncrement` | Opciones de tamaño y crecimiento entregadas a `oracledb.createPool`.                                                                                             |
+| `poolTimeout`                         | Opción de inactividad del pool entregada al driver.                                                                                                              |
+| `queueTimeout`                        | Tiempo máximo de espera para obtener una conexión, en milisegundos; se entrega al driver.                                                                        |
+| `queueMax`                            | Máximo de solicitudes en espera; se entrega al driver.                                                                                                           |
+| `callTimeout`                         | Valor en milisegundos asignado a `connection.callTimeout` al adquirir una conexión; limita cada round-trip.                                                      |
+| `allowedSchemas`                      | Array opcional de esquemas permitidos para las operaciones de metadatos. Ausente o vacío significa sin restricción adicional. También se publica en el catálogo. |
 
-El contrato TypeScript declara estos campos, pero el JSON no se valida estructuralmente en tiempo de ejecución. No hay valores predeterminados propios del módulo para campos omitidos dentro de cada conexión. Las secciones `oracle` y `postgresql` deben ser arrays, aunque estén vacíos. Los registros de pools de ambos motores son independientes.
+El contrato TypeScript declara estos campos, pero el JSON no se valida estructuralmente en tiempo de ejecución. No hay valores predeterminados propios del módulo para campos omitidos dentro de cada conexión. Las secciones `oracle` y `postgresql` deben ser arrays, aunque estén vacíos. Los registros de pools de ambos motores son independientes: un mismo ID puede existir en Oracle y PostgreSQL y se resuelve mediante la herramienta del motor correspondiente.
+
+El campo anterior `queryTimeout` ya no se lee: las configuraciones existentes deben utilizar `callTimeout`. Los valores del ejemplo son ilustrativos, no valores predeterminados del módulo.
 
 Para iniciar con las dependencias instaladas y el archivo configurado:
 
@@ -128,13 +141,13 @@ El arranque verifica todas las conexiones Oracle declaradas. Una conexión invá
 [`OracleService`](../src/modules/oracle/infrastructure/database/oracle.service.ts) mantiene un `Map<string, OraclePoolContext>` con el pool y el timeout de cada conexión.
 
 1. `onModuleInit()` inicializa el modo del driver.
-2. Recorre las conexiones, rechaza IDs duplicados y crea un pool por ID.
+2. Recorre las conexiones, rechaza IDs duplicados y crea un pool por ID con las opciones de tamaño, cola y `enableStatistics: true`.
 3. Ejecuta `ping()` para verificar cada conexión y cierra el recurso adquirido mediante `finally`.
 4. Si falla la creación o la verificación, intenta cerrar los pools ya registrados y propaga el error original.
-5. `getConnection(connectionId)` obtiene el pool correspondiente, adquiere una conexión y establece `callTimeout`.
+5. `getConnection(connectionId)` obtiene el pool correspondiente, adquiere una conexión y establece `callTimeout`. Si falla esa asignación, intenta cerrar la conexión y conserva el error original, registrando un eventual error de cierre.
 6. `onModuleDestroy()` llama a `pool.close(10)` por cada pool. Elimina del mapa los que se cierran correctamente; registra los errores de cierre y continúa con los restantes.
 
-`getPoolContext()` lanza `Oracle connection not found: <id>` cuando no encuentra el ID. El catálogo se construye desde la configuración, no desde una comprobación de salud en vivo.
+El método privado `getPoolContext()` lanza `Oracle connection not found: <id>` cuando no encuentra el pool. `getConnectionInfo(connectionId)` recupera la información pública de una conexión y también rechaza IDs desconocidos; `getConnectionsInfo()` devuelve el catálogo completo. Ambos consultan la configuración, no una comprobación de salud en vivo, y proyectan únicamente `id`, `description`, `connectString` y `allowedSchemas`.
 
 Tanto `OracleService.executeQuery()` como `OracleQueryAdapter.execute()` cierran la conexión adquirida en `finally`, también si falla la ejecución. Un error de `close()` puede reemplazar el error de ejecución que estuviera propagándose.
 
@@ -142,13 +155,13 @@ Tanto `OracleService.executeQuery()` como `OracleQueryAdapter.execute()` cierran
 
 Se utilizan a través del transporte compartido `POST /mcp`. El controlador crea un servidor por solicitud, habilita respuestas JSON y no genera IDs de sesión. `GET /mcp` y `DELETE /mcp` responden `405` con `Allow: POST`.
 
-| Herramienta               | Argumentos                           | Contenido del resultado                        |
-| ------------------------- | ------------------------------------ | ---------------------------------------------- |
-| `oracle_list_connections` | `{}`                                 | Array de `{ id, description, connectString }`. |
-| `oracle_list_schemas`     | `connectionId`                       | Array de `{ name }`.                           |
-| `oracle_list_tables`      | `connectionId`, `schema`             | Array de `{ name }`.                           |
-| `oracle_describe_table`   | `connectionId`, `schema`, `table`    | Array de definiciones de columnas.             |
-| `oracle_execute_query`    | `connectionId`, `sql`, `parameters?` | Objeto `{ rowCount, rows }`.                   |
+| Herramienta               | Argumentos                           | Contenido del resultado                                         |
+| ------------------------- | ------------------------------------ | --------------------------------------------------------------- |
+| `oracle_list_connections` | `{}`                                 | Array de `{ id, description, connectString, allowedSchemas? }`. |
+| `oracle_list_schemas`     | `connectionId`                       | Array de `{ name }`.                                            |
+| `oracle_list_tables`      | `connectionId`, `schema`             | Array de `{ name }`.                                            |
+| `oracle_describe_table`   | `connectionId`, `schema`, `table`    | Array de definiciones de columnas.                              |
+| `oracle_execute_query`    | `connectionId`, `sql`, `parameters?` | Objeto `{ rowCount, rows }`.                                    |
 
 Los identificadores recibidos por las herramientas se validan con `z.string().trim().min(1)`. En la herramienta de ejecución, `sql` usa `z.string().min(1)`; la validación SQL posterior rechaza cadenas compuestas solo por espacios.
 
@@ -244,6 +257,20 @@ Las herramientas devuelven el resultado serializado como texto JSON dentro de `c
 
 Los argumentos `schema` y `table` se convierten a mayúsculas para estas consultas. Por ello, la API no preserva nombres creados con identificadores entrecomillados y mezcla de mayúsculas y minúsculas.
 
+### Esquemas permitidos por conexión
+
+[`OracleSchemaAccessPolicy`](../src/modules/oracle/domain/policies/oracle-schema-access.policy.ts) compara los nombres sin distinguir mayúsculas y minúsculas. Cuando `allowedSchemas` contiene elementos:
+
+- `listSchemas` filtra los propietarios devueltos por Oracle y conserva solo los permitidos.
+- `listTables` y `describeTable` comprueban el esquema antes de ejecutar SQL. Si no está permitido, lanzan `OracleSchemaNotAllowedException` con el mensaje `Oracle schema is not allowed: <schema>`.
+- La política se obtiene de la conexión solicitada; una lista no se comparte con las demás conexiones.
+
+Si `allowedSchemas` está ausente o es `[]`, el adaptador no aplica esta política. Los nombres configurados se convierten a mayúsculas, pero no se recortan: escríbelos sin espacios exteriores. Las herramientas sí recortan los argumentos recibidos mediante Zod. Al invocar directamente el adaptador, este recorta el esquema para comprobar la política, pero sus binds solo lo convierten a mayúsculas.
+
+El filtrado de `listSchemas` ocurre después del límite `ORACLE_MAX_ROWS`; por ello, un esquema permitido puede no aparecer si quedó fuera del conjunto recuperado. **La política no se aplica a `oracle_execute_query`** y no sustituye los permisos concedidos al usuario de Oracle.
+
+### Definición de columnas
+
 Una columna se representa así:
 
 ```json
@@ -279,34 +306,58 @@ Los límites actuales difieren según la ruta:
 
 | Ruta                                                             | Máximo de filas                    | `callTimeout`                                     |
 | ---------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------- |
-| Metadatos mediante `OracleService.executeQuery()`                | `ORACLE_MAX_ROWS`, por defecto 100 | `queryTimeout` de la conexión                     |
+| Metadatos mediante `OracleService.executeQuery()`                | `ORACLE_MAX_ROWS`, por defecto 100 | `callTimeout` de la conexión                      |
 | Consultas mediante `oracle_execute_query` y `OracleQueryAdapter` | **1000 fijo**                      | **30000 ms fijo**, reemplaza el valor configurado |
 
 Ambas rutas usan `OUT_FORMAT_OBJECT` y `autoCommit: false`. El módulo no inicia explícitamente una transacción de solo lectura. `callTimeout` es una opción del driver; el módulo no implementa un temporizador adicional para limitar la duración total de la solicitud MCP. Los listados de metadatos también pueden truncarse por `ORACLE_MAX_ROWS`.
+
+## Métricas de pools
+
+[`OraclePoolMetricsCollectorAdapter`](../src/modules/oracle/infrastructure/adapters/oracle-pool-metrics-collector.adapter.ts) implementa [`MetricsCollectorPort`](../src/modules/metrics/application/ports/metrics-collector.port.ts) y utiliza `@MetricCollector()` para que `MetricsDiscoveryService` lo registre durante el arranque.
+
+La lectura sigue el flujo `GET /metrics` → `MetricsController` → `GetMetricsUseCase` → `MetricsReaderPort` → `PrometheusMetricsReaderAdapter` → `MetricsService`. Este último invoca los recolectores antes de exportar el registro. El adaptador lector devuelve el contenido y su tipo MIME; el controlador los escribe en la respuesta HTTP. No existe un temporizador propio que ejecute periódicamente este recolector.
+
+El recolector consulta `OracleService.getPoolMetrics()`, que lee las propiedades de los pools existentes sin adquirir conexiones ni ejecutar SQL. Publica los siguientes gauges con las etiquetas `engine="oracle"` y `connection_id="<id>"`:
+
+| Métrica                      | Valor                                        |
+| ---------------------------- | -------------------------------------------- |
+| `db_pool_connections_open`   | Conexiones abiertas del pool.                |
+| `db_pool_connections_in_use` | Conexiones en uso.                           |
+| `db_pool_connections_idle`   | Conexiones abiertas menos conexiones en uso. |
+| `db_pool_connections_min`    | Mínimo configurado del pool.                 |
+| `db_pool_connections_max`    | Máximo configurado del pool.                 |
+
+Las etiquetas no incluyen usuario, contraseña ni cadena de conexión. El recolector Oracle no publica una métrica de solicitudes en espera ni realiza una comprobación de salud de la base de datos.
 
 ## Errores y limitaciones conocidas
 
 `oracle_execute_query` captura errores del caso de uso y devuelve `isError: true`. Para objetos `Error`, publica `error.message`; para otros rechazos utiliza `Unknown Oracle query error`. Las herramientas de metadatos propagan sus errores al SDK. El controlador HTTP tiene un manejo adicional de fallos de transporte con mensaje `Internal server error`.
 
-| Situación                       | Comportamiento actual                                                                                                       |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| ID desconocido                  | `Oracle connection not found: <id>`.                                                                                        |
-| ID duplicado en el arranque     | `Duplicate Oracle connection: <id>` y cierre de pools ya inicializados.                                                     |
-| Archivo ausente o JSON inválido | Se propaga el error de lectura o parseo durante la construcción de `OracleConfig`.                                          |
-| JSON incompleto o mal tipado    | No se rechaza de forma estructurada al cargarlo; puede fallar posteriormente al iterar o crear pools.                       |
-| SQL mal formado                 | El validador no analiza la gramática completa; algunos errores llegan al driver.                                            |
-| Funciones SQL                   | No existe lista de funciones permitidas. Una consulta que comienza con `SELECT` no garantiza ausencia de efectos laterales. |
-| CTE                             | Aceptadas inicialmente por el validador, rechazadas por el adaptador de ejecución.                                          |
-| Límites de ejecución            | La herramienta de consultas utiliza valores fijos, como se indica en la tabla anterior.                                     |
-| Error con datos sensibles       | `error.message` se publica sin saneamiento en la herramienta de consultas.                                                  |
+| Situación                         | Comportamiento actual                                                                                                       |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| ID desconocido                    | `Oracle connection not found: <id>`.                                                                                        |
+| ID duplicado en el arranque       | `Duplicate Oracle connection: <id>` y cierre de pools ya inicializados.                                                     |
+| Esquema no permitido en metadatos | `Oracle schema is not allowed: <schema>` antes de consultar tablas o columnas.                                              |
+| Esquemas en consultas libres      | `allowedSchemas` no se verifica en la ruta de ejecución de consultas.                                                       |
+| Archivo ausente o JSON inválido   | Se propaga el error de lectura o parseo durante la construcción de `OracleConfig`.                                          |
+| JSON incompleto o mal tipado      | No se rechaza de forma estructurada al cargarlo; puede fallar posteriormente al iterar o crear pools.                       |
+| SQL mal formado                   | El validador no analiza la gramática completa; algunos errores llegan al driver.                                            |
+| Funciones SQL                     | No existe lista de funciones permitidas. Una consulta que comienza con `SELECT` no garantiza ausencia de efectos laterales. |
+| CTE                               | Aceptadas inicialmente por el validador, rechazadas por el adaptador de ejecución.                                          |
+| Límites de ejecución              | La herramienta de consultas utiliza valores fijos, como se indica en la tabla anterior.                                     |
+| Error con datos sensibles         | `error.message` se publica sin saneamiento en la herramienta de consultas.                                                  |
 
-El catálogo omite los campos `user` y `password`, pero publica `connectString`. Tampoco hay una lista de esquemas permitidos ni autorización por `connectionId` en el módulo. El controlador MCP no declara guards de autenticación. Las credenciales de Oracle deben tener únicamente los permisos de lectura necesarios, y la protección del acceso al endpoint debe resolverse antes de exponerlo a clientes no confiables.
+El catálogo omite los campos `user` y `password`, pero publica `connectString` y, si está definido, `allowedSchemas`. No hay autorización por identidad del cliente sobre `connectionId` en el módulo. El controlador MCP no declara guards de autenticación. Las credenciales de Oracle deben tener únicamente los permisos de lectura necesarios, y la protección del acceso al endpoint debe resolverse antes de exponerlo a clientes no confiables.
 
-Estas limitaciones están documentadas y reproducidas, cuando corresponde, en el [informe de pruebas unitarias](mcp-unit-test-report.md). No se han corregido como parte de esta documentación.
+Estas limitaciones están documentadas y reproducidas, cuando corresponde, en el [informe de pruebas unitarias del 21 de diciembre de 2026](unit-test-review-2026-12-21.md). No se han corregido como parte de esta documentación.
 
 ## Pruebas y mantenimiento
 
-Las pruebas están junto al código en `src/modules/oracle/**/*.spec.ts`. Cubren configuración, pools, validadores, metadatos, casos de uso, composición de módulos, herramientas y ausencia de credenciales en el catálogo público. Simulan el driver y no se conectan a Oracle.
+Las pruebas están junto al código en `src/modules/oracle/**/*.spec.ts`. Cubren configuración, pools, liberación de recursos, validadores, políticas de esquemas, metadatos, métricas, casos de uso, composición de módulos, herramientas y ausencia de credenciales en el catálogo público. Simulan el driver y no se conectan a Oracle.
+
+Las pruebas de `OraclePoolMetricsCollectorAdapter` comprueban las cinco métricas por conexión, la ausencia de credenciales en sus etiquetas, los pools vacíos, la actualización en cada lectura y la propagación de errores. La prueba compartida de [aislamiento de registros](../src/modules/postgresql/infrastructure/database/connection-registry-isolation.spec.ts) verifica que un mismo ID mantenga consultas, resultados y pools independientes, y que cerrar PostgreSQL no cierre Oracle.
+
+La ejecución documentada el 21 de diciembre de 2026 alcanzó para Oracle 99,70 % de statements, 99,66 % de líneas, 100 % de funciones y 97,29 % de ramas. El validador SQL alcanzó 98,18 %, 98,11 %, 100 % y 94,87 %, respectivamente. Son resultados de esa ejecución; no implican que los defectos conocidos estén corregidos.
 
 Desde la raíz del proyecto:
 

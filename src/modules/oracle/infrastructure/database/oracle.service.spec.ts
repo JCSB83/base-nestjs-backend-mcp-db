@@ -26,7 +26,9 @@ describe('OracleService connection registry', () => {
     poolMax: 5,
     poolIncrement: 1,
     poolTimeout: 60,
-    queryTimeout: 1500,
+    callTimeout: 1500,
+    queueTimeout: 5000,
+    queueMax: 20,
   };
   const connection = {
     execute: jest.fn(),
@@ -81,10 +83,9 @@ describe('OracleService connection registry', () => {
       poolMax: 5,
       poolIncrement: 1,
       poolTimeout: 60,
-    });
-    expect(service.getPoolContext('oracle-a')).toEqual({
-      pool,
-      queryTimeout: 1500,
+      queueTimeout: 5000,
+      queueMax: 20,
+      enableStatistics: true,
     });
     expect(connection.callTimeout).toBe(1500);
     expect(connection.ping).toHaveBeenCalledTimes(1);
@@ -108,30 +109,31 @@ describe('OracleService connection registry', () => {
         .fn<Promise<typeof connection>, []>()
         .mockResolvedValue(connection),
     };
-    definitions.push({ ...definition, id: 'oracle-b', queryTimeout: 2222 });
+    definitions.push({ ...definition, id: 'oracle-b', callTimeout: 2222 });
     createPool
       .mockResolvedValueOnce(pool as unknown as oracledb.Pool)
       .mockResolvedValueOnce(second as unknown as oracledb.Pool);
     await service.onModuleInit();
-    expect(service.getPoolContext('oracle-a').pool).toBe(pool);
-    expect(service.getPoolContext('oracle-b').pool).toBe(second);
+    await service.getConnection('oracle-a');
+    expect(pool.getConnection).toHaveBeenCalledTimes(2);
+
     await service.getConnection('oracle-b');
     expect(connection.callTimeout).toBe(2222);
   });
-  it('rejects unknown and other-engine connection ids', () => {
-    expect(() => service.getPoolContext('pg-a')).toThrow(
+  it('rejects unknown and other-engine connection ids', async () => {
+    await expect(service.getConnection('pg-a')).rejects.toThrow(
       'Oracle connection not found: pg-a',
     );
   });
   it('returns public connection fields without credentials', () => {
-    expect(service.getConnections()).toEqual([
+    expect(service.getConnectionsInfo()).toEqual([
       {
         id: 'oracle-a',
         description: 'Reporting',
         connectString: 'localhost/reports',
       },
     ]);
-    expect(JSON.stringify(service.getConnections())).not.toMatch(
+    expect(JSON.stringify(service.getConnectionsInfo())).not.toMatch(
       /private-user|private-password|password|user/,
     );
   });
@@ -164,7 +166,7 @@ describe('OracleService connection registry', () => {
     await service.onModuleDestroy();
     expect(pool.close).toHaveBeenCalledTimes(1);
     expect(pool.close).toHaveBeenCalledWith(10);
-    expect(() => service.getPoolContext('oracle-a')).toThrow(
+    await expect(service.getConnection('oracle-a')).rejects.toThrow(
       'connection not found',
     );
   });
@@ -228,5 +230,90 @@ describe('OracleService connection registry', () => {
       service.executeQuery('oracle-a', 'SELECT 1 FROM dual'),
     ).rejects.toBe(error);
     expect(connection.close).not.toHaveBeenCalled();
+  });
+
+  it('resolves public connection information without exposing pool credentials', () => {
+    definitions.push({ ...definition, id: 'other', allowedSchemas: ['APP'] });
+    expect(service.getConnectionInfo('other')).toEqual({
+      id: 'other',
+      description: definition.description,
+      connectString: definition.connectString,
+      allowedSchemas: ['APP'],
+    });
+    expect(() => service.getConnectionInfo('missing')).toThrow(
+      'Oracle connection not found: missing',
+    );
+    expect(JSON.stringify(service.getConnectionInfo('other'))).not.toMatch(
+      /private-user|private-password/,
+    );
+  });
+  it('returns no pool metrics before initialization or after shutdown', async () => {
+    expect(service.getPoolMetrics()).toEqual([]);
+    await service.onModuleInit();
+    await service.onModuleDestroy();
+    expect(service.getPoolMetrics()).toEqual([]);
+  });
+  it('reports metrics for each registered pool without credentials', async () => {
+    Object.assign(pool, {
+      connectionsOpen: 7,
+      connectionsInUse: 5,
+      poolMin: 1,
+      poolMax: 12,
+    });
+    await service.onModuleInit();
+
+    const metrics = service.getPoolMetrics();
+
+    expect(metrics).toEqual([
+      {
+        connectionId: 'oracle-a',
+        connectionsOpen: 7,
+        connectionsInUse: 5,
+        connectionsIdle: 2,
+        poolMin: 1,
+        poolMax: 12,
+      },
+    ]);
+    expect(JSON.stringify(metrics)).not.toMatch(
+      /private-user|private-password/,
+    );
+  });
+
+  it.each([false, true])(
+    'releases clients when setting callTimeout fails even if close fails=%s',
+    async (closeFails) => {
+      await service.onModuleInit();
+      const original = new Error('invalid timeout');
+      const closeError = new Error('close failed');
+      const rejectedConnection = {
+        set callTimeout(_value: number) {
+          throw original;
+        },
+        close: jest.fn<Promise<void>, []>(),
+      };
+      if (closeFails) rejectedConnection.close.mockRejectedValue(closeError);
+      else rejectedConnection.close.mockResolvedValue(undefined);
+      pool.getConnection.mockResolvedValue(
+        rejectedConnection as unknown as typeof connection,
+      );
+
+      await expect(service.getConnection('oracle-a')).rejects.toBe(original);
+
+      expect(rejectedConnection.close).toHaveBeenCalledTimes(1);
+      if (closeFails)
+        expect(errorLog).toHaveBeenCalledWith(
+          'Error releasing Oracle connection: oracle-a',
+          closeError,
+        );
+    },
+  );
+  it('does not create pools if thick client initialization fails', async () => {
+    config.mode = 'thick';
+    const error = new Error('client library missing');
+    jest.mocked(oracledb.initOracleClient).mockImplementation(() => {
+      throw error;
+    });
+    await expect(service.onModuleInit()).rejects.toBe(error);
+    expect(createPool).not.toHaveBeenCalled();
   });
 });

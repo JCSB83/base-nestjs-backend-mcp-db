@@ -4,4 +4,5 @@ export interface PostgreSQLConnectionInfo {
     host: string;
     port: number;
     database: string;
+    allowedSchemas?: string[];
 }

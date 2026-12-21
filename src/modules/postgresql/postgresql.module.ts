@@ -10,6 +10,7 @@ import { PostgreSQLMetadataAdapter } from './infrastructure/adapters/postgresql-
 import { PostgreSQLQueryAdapter } from './infrastructure/adapters/postgresql-query.adapter';
 import { PostgreSQLConfig } from './postgresql.config';
 import { PostgreSQLService } from './infrastructure/database/postgresql.service';
+import { PostgreSQLPoolMetricsCollectorAdapter } from './infrastructure/adapters/postgresql-pool-metrics-collector.adapter';
 import { PostgreSQLDescribeTableTool } from './presentation/mcp/tools/postgresql-describe-table.tool';
 import { PostgreSQLExecuteQueryTool } from './presentation/mcp/tools/postgresql-execute-query.tool';
 import { PostgreSQLListConnectionsTool } from './presentation/mcp/tools/postgresql-list-connections.tool';
@@ -25,10 +26,12 @@ import { ListConnectionsUseCase } from './application/use-cases/list-connections
     ],
     providers: [
         PostgreSQLConfig,
-        PostgreSQLService, {
+        PostgreSQLService,
+        PostgreSQLPoolMetricsCollectorAdapter,
+        {
             provide: PostgreSQLMetadataPort,
             useClass: PostgreSQLMetadataAdapter,
-        }, 
+        },
         {
             provide: PostgreSQLQueryPort,
             useClass: PostgreSQLQueryAdapter,

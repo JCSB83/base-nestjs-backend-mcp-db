@@ -6,12 +6,14 @@ jest.mock('@prometheus-io/client', () => ({
   collectDefaultMetrics: jest.fn(),
   Counter: jest.fn(),
   Histogram: jest.fn(),
+  Gauge: jest.fn(),
 }));
 
 describe('MetricsService', () => {
   const metrics = jest.fn<Promise<string>, []>();
   const inc = jest.fn();
   const observe = jest.fn();
+  const set = jest.fn();
   const registry = {
     metrics,
     contentType: 'text/plain; version=0.0.4; charset=utf-8',
@@ -32,9 +34,12 @@ describe('MetricsService', () => {
         () => ({ observe }) as unknown as client.Histogram<string>,
       );
     service = new MetricsService();
+    jest
+      .mocked(client.Gauge)
+      .mockImplementation(() => ({ set }) as unknown as client.Gauge<string>);
   });
 
-  it('registra las métricas por defecto en un registro propio y expone su contenido', async () => {
+  it('registers default metrics in an isolated registry and exposes its content', async () => {
     expect(client.collectDefaultMetrics).toHaveBeenCalledWith({
       register: registry,
     });
@@ -43,13 +48,13 @@ describe('MetricsService', () => {
     expect(service.getContentType()).toBe(registry.contentType);
   });
 
-  it('propaga errores del registro', async () => {
+  it('propagates registry failures', async () => {
     const error = new Error('collection failed');
     metrics.mockRejectedValue(error);
     await expect(service.getMetrics()).rejects.toBe(error);
   });
 
-  it('crea y reutiliza contadores independientemente del orden de etiquetas', () => {
+  it('creates and reuses counters independently of label order', () => {
     service.incrementCounter('requests', 'Requests', { z: 'last', a: 'first' });
     service.incrementCounter(
       'requests',
@@ -68,7 +73,7 @@ describe('MetricsService', () => {
     expect(inc).toHaveBeenNthCalledWith(2, { a: 'other', z: 'last' }, 3);
   });
 
-  it('rechaza cambios de etiquetas en un contador existente', () => {
+  it('rejects changed labels for an existing counter', () => {
     service.incrementCounter('requests', 'Requests', { method: 'GET' });
     expect(() =>
       service.incrementCounter('requests', 'Requests', { route: '/' }),
@@ -78,7 +83,7 @@ describe('MetricsService', () => {
     expect(inc).toHaveBeenCalledTimes(1);
   });
 
-  it('crea y reutiliza histogramas con buckets y etiquetas ordenadas', () => {
+  it('creates and reuses histograms with buckets and sorted labels', () => {
     service.observeHistogram(
       'duration',
       'Duration',
@@ -103,7 +108,7 @@ describe('MetricsService', () => {
     expect(observe).toHaveBeenNthCalledWith(2, { a: 'first', z: 'last' }, 0);
   });
 
-  it('rechaza cambios de etiquetas en un histograma existente', () => {
+  it('rejects changed labels for an existing histogram', () => {
     service.observeHistogram('duration', 'Duration', { method: 'GET' }, 1);
     expect(() =>
       service.observeHistogram('duration', 'Duration', {}, 1),
@@ -111,7 +116,7 @@ describe('MetricsService', () => {
     expect(observe).toHaveBeenCalledTimes(1);
   });
 
-  it('soporta métricas sin etiquetas y separa nombres distintos', () => {
+  it('supports unlabeled metrics and isolates distinct names', () => {
     for (const name of ['first', 'second']) {
       service.incrementCounter(name, name, {}, 0);
       service.incrementCounter(name, name, {});
@@ -124,7 +129,7 @@ describe('MetricsService', () => {
     expect(observe).toHaveBeenCalledTimes(4);
   });
 
-  it('propaga errores del cliente al incrementar u observar', () => {
+  it('propagates client errors when incrementing or observing', () => {
     inc.mockImplementation(() => {
       throw new Error('invalid counter');
     });
@@ -137,5 +142,89 @@ describe('MetricsService', () => {
     expect(() => service.observeHistogram('histogram', '', {}, 1)).toThrow(
       'invalid histogram',
     );
+  });
+
+  it('reuses gauges with reordered labels and updates their values', () => {
+    service.setGauge(
+      'pool',
+      'Pool',
+      { engine: 'oracle', connection_id: 'a' },
+      3,
+    );
+
+    service.setGauge(
+      'pool',
+      'Pool',
+      { connection_id: 'b', engine: 'oracle' },
+      0,
+    );
+
+    expect(client.Gauge).toHaveBeenCalledTimes(1);
+    expect(client.Gauge).toHaveBeenCalledWith({
+      name: 'pool',
+      help: 'Pool',
+      labelNames: ['connection_id', 'engine'],
+      registers: [registry],
+    });
+    expect(set).toHaveBeenNthCalledWith(
+      1,
+      { engine: 'oracle', connection_id: 'a' },
+      3,
+    );
+    expect(set).toHaveBeenNthCalledWith(
+      2,
+      { connection_id: 'b', engine: 'oracle' },
+      0,
+    );
+  });
+
+  it('rejects changed gauge labels without publishing a value', () => {
+    service.setGauge('pool', 'Pool', { engine: 'oracle' }, 1);
+
+    expect(() => service.setGauge('pool', 'Pool', {}, 0)).toThrow(
+      "Gauge 'pool' tiene etiquetas diferentes",
+    );
+    expect(set).toHaveBeenCalledTimes(1);
+  });
+
+  it('collects once per reader invocation and deduplicates registered collectors', async () => {
+    const collector = { collect: jest.fn() };
+    service.registerCollector(collector);
+    service.registerCollector(collector);
+    metrics.mockResolvedValue('pool 1');
+
+    await service.getMetrics();
+    await service.getMetrics();
+
+    expect(collector.collect).toHaveBeenCalledTimes(2);
+    expect(collector.collect.mock.invocationCallOrder[0]).toBeLessThan(
+      metrics.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('stops invoking an unregistered collector while retaining other collectors', async () => {
+    const removed = { collect: jest.fn() };
+    const retained = { collect: jest.fn() };
+    service.registerCollector(removed);
+    service.registerCollector(retained);
+    service.unregisterCollector(removed);
+    metrics.mockResolvedValue('pool 1');
+
+    await service.getMetrics();
+
+    expect(removed.collect).not.toHaveBeenCalled();
+    expect(retained.collect).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates collector failures without exporting a partial snapshot', async () => {
+    const error = new Error('collector failed');
+    service.registerCollector({
+      collect: () => {
+        throw error;
+      },
+    });
+
+    await expect(service.getMetrics()).rejects.toBe(error);
+    expect(metrics).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,7 @@
 import { Logger, Module, OnModuleInit } from "@nestjs/common";
 import { OracleConfig } from "./oracle.config";
 import { OracleService } from "./infrastructure/database/oracle.service";
+import { OraclePoolMetricsCollectorAdapter } from "./infrastructure/adapters/oracle-pool-metrics-collector.adapter";
 import { OracleMetadataPort } from "./application/ports/oracle-metadata.port";
 import { OracleMetadataAdapter } from "./infrastructure/adapters/oracle-metadata.adapter";
 import { OracleQueryPort } from "./application/ports/oracle-query.port";
@@ -22,6 +23,7 @@ import { OracleListConnectionsTool } from "./presentation/mcp/tools/oracle-list-
     providers: [
         OracleConfig,
         OracleService,
+        OraclePoolMetricsCollectorAdapter,
         {
             provide: OracleMetadataPort,
             useClass: OracleMetadataAdapter,
