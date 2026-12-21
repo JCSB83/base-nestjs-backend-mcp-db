@@ -1,7 +1,7 @@
 import { Controller, Get, Logger, Req, Res } from '@nestjs/common';
 import { ApiInternalServerErrorResponse, ApiOkResponse, ApiOperation, ApiProduces, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { GetMetricsUseCase } from '../../application/use-cases/get-metrics-use-case';
+import { GetMetricsUseCase } from '../../application/use-cases/get-metrics.use-case';
 
 @ApiTags('Metrics')
 @Controller(['metrics'])

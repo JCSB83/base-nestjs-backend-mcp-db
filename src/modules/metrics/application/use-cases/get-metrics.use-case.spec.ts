@@ -1,4 +1,4 @@
-import { GetMetricsUseCase } from './get-metrics-use-case';
+import { GetMetricsUseCase } from './get-metrics.use-case';
 import type { MetricsSnapshot } from '../ports/metrics-reader.port';
 
 describe('GetMetricsUseCase', () => {

@@ -6,7 +6,7 @@ import { DiscoveryModule } from '@nestjs/core';
 import { MetricsDiscoveryService } from './infrastructure/services/metrics-discovery.service';
 import { MetricsReaderPort } from './application/ports/metrics-reader.port';
 import { PrometheusMetricsReaderAdapter } from './infrastructure/adapters/prometheus-metrics-reader.adapter';
-import { GetMetricsUseCase } from './application/use-cases/get-metrics-use-case';
+import { GetMetricsUseCase } from './application/use-cases/get-metrics.use-case';
 
 @Global()
 @Module({

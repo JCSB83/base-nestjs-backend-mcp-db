@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { Response } from 'express';
 import { MetricsController } from './metrics.controller';
-import type { GetMetricsUseCase } from '../../application/use-cases/get-metrics-use-case';
+import type { GetMetricsUseCase } from '../../application/use-cases/get-metrics.use-case';
 import type { MetricsSnapshot } from '../../application/ports/metrics-reader.port';
 
 describe('MetricsController', () => {

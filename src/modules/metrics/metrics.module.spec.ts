@@ -4,7 +4,7 @@ import { MetricsMiddleware } from './infrastructure/middleware/metrics.middlewar
 import { Test } from '@nestjs/testing';
 import { MetricsService } from './infrastructure/services/metrics.service';
 import { MetricsReaderPort } from './application/ports/metrics-reader.port';
-import { GetMetricsUseCase } from './application/use-cases/get-metrics-use-case';
+import { GetMetricsUseCase } from './application/use-cases/get-metrics.use-case';
 import { PrometheusMetricsReaderAdapter } from './infrastructure/adapters/prometheus-metrics-reader.adapter';
 
 jest.mock('@/app.config', () => ({ AppConfig: class {} }));
