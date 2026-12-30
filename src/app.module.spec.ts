@@ -23,3 +23,4 @@ describe('AppModule', () => {
     );
   });
 });
+jest.mock('./modules/mysql/mysql.module', () => ({ MysqlModule: class {} }));

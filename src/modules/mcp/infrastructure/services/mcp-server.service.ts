@@ -19,7 +19,7 @@ export class McpServerService implements OnApplicationBootstrap {
 
     createServer(): McpServer {
         const server = new McpServer({
-            name: 'mcp-postgresql',
+            name: 'base-nestjs-backend-mcp-db',
             version: '1.0.0',
         });
         for (const tool of this.tools) {

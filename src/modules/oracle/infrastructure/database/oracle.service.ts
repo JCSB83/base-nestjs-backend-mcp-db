@@ -108,7 +108,7 @@ export class OracleService implements OnModuleInit, OnModuleDestroy {
         };
     }
 
-    async getConnection(connectionId: string): Promise<oracledb.Connection> {
+    private async getConnection(connectionId: string): Promise<oracledb.Connection> {
         const poolContext = this.getPoolContext(connectionId);
         const connection = await poolContext.pool.getConnection();
         try {
@@ -135,16 +135,30 @@ export class OracleService implements OnModuleInit, OnModuleDestroy {
     }
 
     async executeQuery<T>(connectionId: string, sql: string, binds: oracledb.BindParameters = {}): Promise<T[]> {
-        const connection = await this.getConnection(connectionId);
-        try {
+        return this.withConnection(connectionId, async connection => {
             const result = await connection.execute<T>(sql, binds, {
                 outFormat: oracledb.OUT_FORMAT_OBJECT,
                 maxRows: this.oracleConfig.maxRows,
                 autoCommit: false,
             });
             return result.rows ?? [];
+        });
+    }
+
+    async withConnection<T>(connectionId: string, callback: (connection: oracledb.Connection) => Promise<T>): Promise<T> {
+        const connection = await this.getConnection(connectionId);
+        try {
+            return await callback(connection);
         } finally {
-            await connection.close();
+            this.releaseConnection(connectionId, connection);
+        }
+    }
+
+    private releaseConnection(connectionId: string, connection: oracledb.Connection): void {
+        try {
+            connection.close();
+        } finally {
+                
         }
     }
 

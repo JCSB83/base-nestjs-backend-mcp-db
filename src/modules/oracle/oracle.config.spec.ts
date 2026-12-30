@@ -38,6 +38,7 @@ describe('OracleConfig', () => {
   });
   it.each([
     ['maxRows', 'ORACLE_MAX_ROWS', 25],
+    ['callTimeout', 'ORACLE_CALLTIMEOUT', 30000],
     ['mode', 'ORACLE_MODE', 'thick'],
   ] as const)(
     'resolves %s using its configuration key',
@@ -93,12 +94,13 @@ describe('oracleConfigSchema', () => {
       CONNECTIONS_FILE: 'config/connections.json',
       ORACLE_MODE: 'thin',
       ORACLE_MAX_ROWS: 100,
+      ORACLE_CALLTIMEOUT: 30000,
     });
   });
   it.each([0, -1, 1.5, 'invalid'])(
     'rejects invalid numeric limits: %s',
     (value) => {
-      const keys = ['ORACLE_MAX_ROWS'];
+      const keys = ['ORACLE_MAX_ROWS', 'ORACLE_CALLTIMEOUT'];
       for (const key of keys) {
         const { error } = oracleConfigSchema.validate({ [key]: value });
         expect(error?.details[0].path).toEqual([key]);

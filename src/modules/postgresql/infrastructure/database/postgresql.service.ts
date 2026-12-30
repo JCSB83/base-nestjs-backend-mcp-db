@@ -96,7 +96,7 @@ export class PostgreSQLService implements OnModuleInit, OnModuleDestroy {
         };
     }
 
-    async getConnection(connectionId: string): Promise<PoolClient> {
+    private async getConnection(connectionId: string): Promise<PoolClient> {
         return this.getPool(connectionId).connect();
     }
 
@@ -106,12 +106,26 @@ export class PostgreSQLService implements OnModuleInit, OnModuleDestroy {
     }
 
     async executeQuery<T extends QueryResultRow>(connectionId: string, sql: string, parameters: readonly unknown[] = []): Promise<T[]> {
-        const connection = await this.getConnection(connectionId);
-        try {
+        return this.withConnection(connectionId, async connection => {
             const result = await connection.query<T>(sql, [...parameters]);
             return result.rows;
+        });
+    }
+
+    async withConnection<T>(connectionId: string, callback: (connection: PoolClient) => Promise<T>): Promise<T> {
+        const connection = await this.getConnection(connectionId);
+        try {
+            return await callback(connection);
         } finally {
+            this.releaseConnection(connectionId, connection);
+        }
+    }
+
+    private releaseConnection(connectionId: string, connection: PoolClient): void {
+        try {
             connection.release();
+        } finally {
+            
         }
     }
 

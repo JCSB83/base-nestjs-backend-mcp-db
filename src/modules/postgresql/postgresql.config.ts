@@ -16,7 +16,7 @@ export class PostgreSQLConfig {
         );
         const content = readFileSync(path, 'utf8');
         const data = JSON.parse(content);
-        this._connections = data.postgresql as PostgreSQLConnection[];
+        this._connections = (data.postgresql ?? []) as PostgreSQLConnection[];
     }
 
     get connections(): PostgreSQLConnection[] { 
