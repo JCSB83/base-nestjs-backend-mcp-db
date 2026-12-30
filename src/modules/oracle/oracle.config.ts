@@ -16,7 +16,7 @@ export class OracleConfig {
         );
         const content = readFileSync(path, 'utf8');
         const data = JSON.parse(content);
-        this._connections = data.oracle as OracleConnection[];
+        this._connections = (data.oracle ?? []) as OracleConnection[];
     }
 
     get connections(): OracleConnection[] { 
@@ -26,6 +26,7 @@ export class OracleConfig {
     get mode(): string { return this.configService.getOrThrow<string>('ORACLE_MODE'); }
     get oracleClienteLibDir(): string | undefined { return this.configService.get<string>('ORACLE_CLIENT_LIB_DIR'); }
     get maxRows(): number { return this.configService.getOrThrow<number>('ORACLE_MAX_ROWS'); }
+    get callTimeout(): number { return this.configService.getOrThrow<number>('ORACLE_CALLTIMEOUT'); }
 }
 
 export const oracleConfigSchema = Joi.object({
@@ -33,4 +34,5 @@ export const oracleConfigSchema = Joi.object({
     ORACLE_MODE: Joi.string().valid('thin', 'thick').default('thin'),
     ORACLE_CLIENT_LIB_DIR: Joi.string().optional().empty(''),
     ORACLE_MAX_ROWS: Joi.number().integer().min(1).empty('').default(100),
+    ORACLE_CALLTIMEOUT: Joi.number().integer().min(1).empty('').default(30000),
 });

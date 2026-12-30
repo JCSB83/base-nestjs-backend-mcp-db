@@ -114,16 +114,16 @@ describe('OracleService connection registry', () => {
       .mockResolvedValueOnce(pool as unknown as oracledb.Pool)
       .mockResolvedValueOnce(second as unknown as oracledb.Pool);
     await service.onModuleInit();
-    await service.getConnection('oracle-a');
+    await service.withConnection('oracle-a', async (connection) => connection);
     expect(pool.getConnection).toHaveBeenCalledTimes(2);
 
-    await service.getConnection('oracle-b');
+    await service.withConnection('oracle-b', async (connection) => connection);
     expect(connection.callTimeout).toBe(2222);
   });
   it('rejects unknown and other-engine connection ids', async () => {
-    await expect(service.getConnection('pg-a')).rejects.toThrow(
-      'Oracle connection not found: pg-a',
-    );
+    await expect(
+      service.withConnection('pg-a', async (connection) => connection),
+    ).rejects.toThrow('Oracle connection not found: pg-a');
   });
   it('returns public connection fields without credentials', () => {
     expect(service.getConnectionsInfo()).toEqual([
@@ -166,9 +166,9 @@ describe('OracleService connection registry', () => {
     await service.onModuleDestroy();
     expect(pool.close).toHaveBeenCalledTimes(1);
     expect(pool.close).toHaveBeenCalledWith(10);
-    await expect(service.getConnection('oracle-a')).rejects.toThrow(
-      'connection not found',
-    );
+    await expect(
+      service.withConnection('oracle-a', async (connection) => connection),
+    ).rejects.toThrow('connection not found');
   });
   it('logs shutdown failures and continues closing other pools', async () => {
     const second = { ...pool, close: jest.fn().mockResolvedValue(undefined) };
@@ -297,7 +297,9 @@ describe('OracleService connection registry', () => {
         rejectedConnection as unknown as typeof connection,
       );
 
-      await expect(service.getConnection('oracle-a')).rejects.toBe(original);
+      await expect(
+        service.withConnection('oracle-a', async (connection) => connection),
+      ).rejects.toBe(original);
 
       expect(rejectedConnection.close).toHaveBeenCalledTimes(1);
       if (closeFails)

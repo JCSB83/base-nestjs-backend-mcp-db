@@ -1,0 +1,1 @@
+export type MysqlQueryParameter = string | number | boolean | null;

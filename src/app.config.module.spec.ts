@@ -32,6 +32,7 @@ describe('AppConfigModule', () => {
       ...base,
       PORT: 3000,
       EXTRA_VAR: 'preserved',
+      ORACLE_CALLTIMEOUT: 30000,
       APP_NAME: 'base-nestjs-backend-mcp-db',
       APP_DESCRIPTION: '',
       APP_VERSION: '1.0.0',

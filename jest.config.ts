@@ -33,7 +33,11 @@ const config: Config = {
     collectCoverageFrom: [
         'src/**/*.ts',
         '!src/**/*.d.ts',
-        '!src/**/*.enum.ts'
+        '!src/**/*.enum.ts',
+        '!src/**/domain/models/**/*.ts',
+        '!src/**/domain/types/**/*.ts',
+        '!src/**/application/ports/**/*.ts',
+        '!src/**/infrastructure/contracts/**/*.ts'
     ],
 
     coverageDirectory: 'coverage',

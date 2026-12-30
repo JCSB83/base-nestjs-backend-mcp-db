@@ -24,11 +24,17 @@ describe('PostgreSQL public query schema access', () => {
         getConnectionInfo: jest
           .fn()
           .mockReturnValue({ id: 'restricted', allowedSchemas: ['APP'] }),
-        getConnection: jest.fn().mockResolvedValue(client),
+        withConnection: jest.fn(
+          async (
+            _id: string,
+            callback: (connection: typeof client) => Promise<unknown>,
+          ) => callback(client),
+        ),
       };
       const adapter = new PostgreSQLQueryAdapter(
         service as unknown as PostgreSQLService,
         { maxRows: 10, queryTimeout: 1000 } as PostgreSQLConfig,
+        new PostgresqlSqlValidatorAdapter(),
       );
       const useCase = new ExecuteQueryUseCase(
         new PostgresqlSqlValidatorAdapter(),

@@ -4,8 +4,9 @@ import { HealthModule } from './modules/health/health.module';
 import { MetricsModule } from './modules/metrics/metrics.module';
 import { SharedModule } from './modules/shared/shared.module';
 import { PostgreSQLModule } from './modules/postgresql/postgresql.module';
-import { McpModule } from './modules/mcp/mcp.module';
 import { OracleModule } from './modules/oracle/oracle.module';
+import { MysqlModule } from './modules/mysql/mysql.module';
+import { McpModule } from './modules/mcp/mcp.module';
 
 @Module({
   imports: [
@@ -15,6 +16,7 @@ import { OracleModule } from './modules/oracle/oracle.module';
     MetricsModule,
     PostgreSQLModule,
     OracleModule,
+    MysqlModule,
     McpModule,
   ],
 })
